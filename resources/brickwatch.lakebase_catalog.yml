@@ -1,0 +1,9 @@
+# Registers the app's Lakebase database in Unity Catalog, so the SQL warehouse (and Genie) can read
+# subscriptions live: ${var.app_catalog}.${var.app_schema}.subscriptions. Webhook URLs in that table are
+# never selected by any Brickwatch view.
+resources:
+  postgres_catalogs:
+    brickwatch_app_catalog:
+      catalog_id: ${var.app_catalog}
+      branch: ${var.lakebase_branch}
+      postgres_database: ${var.lakebase_pg_database}

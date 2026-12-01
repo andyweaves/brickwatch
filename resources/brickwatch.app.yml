@@ -1,0 +1,40 @@
+resources:
+  apps:
+    brickwatch_app:
+      name: brickwatch
+      description: Track Databricks features from Beta to GA, with tags, personalised recommendations, alerts and a Genie agent.
+      source_code_path: ../app
+      lifecycle:
+        started: true
+      # Runs as the app's service principal (no user_api_scopes): every user sees the same data, and only the
+      # app SP needs SELECT on the Brickwatch views. The UI says so next to Genie answers.
+      config:
+        command: ["npm", "run", "start"]
+        env:
+          - name: DATABRICKS_WAREHOUSE_ID
+            value_from: sql-warehouse
+          - name: DATABRICKS_GENIE_SPACE_ID
+            value_from: genie-space
+          - name: LAKEBASE_ENDPOINT
+            value_from: postgres
+          - name: BRICKWATCH_NS
+            value: ${var.catalog}.${var.schema}
+          - name: BRICKWATCH_LAKEBASE_SCHEMA
+            value: ${var.app_schema}
+          - name: BRICKWATCH_DATA_SCHEMA
+            value: ${var.lakebase_data_schema}
+      resources:
+        - name: sql-warehouse   # used by the Genie agent only; pages read from Lakebase
+          sql_warehouse:
+            id: ${var.warehouse_id}
+            permission: CAN_USE
+        - name: genie-space
+          genie_space:
+            name: Brickwatch
+            space_id: ${resources.genie_spaces.brickwatch.id}
+            permission: CAN_RUN
+        - name: postgres
+          postgres:
+            branch: ${var.lakebase_branch}
+            database: ${var.lakebase_database}
+            permission: CAN_CONNECT_AND_CREATE

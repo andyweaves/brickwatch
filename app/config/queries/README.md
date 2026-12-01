@@ -1,0 +1,1 @@
+-- Page data comes from Lakebase (server/routes/data.ts). AppKit's type generator expects this folder to exist.

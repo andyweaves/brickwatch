@@ -1,0 +1,211 @@
+# Brickwatch taxonomy. Tags and product areas are passed to the classifier verbatim (descriptions are what
+# the model sees). `concern: true` marks review tags (highlighted in the app and alert digests). `label` is
+# the human-friendly name shown in the app, alerts and Genie (09_publish_views publishes them as the
+# `tag_labels` table). Keep tag keys lowercase-kebab. Renaming a key or area orphans existing alert
+# subscriptions that use it, and needs a PROMPT_VERSION bump in 05_enrich.py to re-tag stored items.
+
+stages:
+  private_preview: Invite-only preview.
+  beta: Beta / experimental. Not for production.
+  public_preview: Public Preview. Production-suitable, may still change.
+  ga: Generally available.
+  deprecation: Deprecated, retiring, or end of life announced.
+  unstated: The text doesn't say what stage this is in.
+
+change_types:
+  new_feature: A new capability.
+  enhancement: An improvement to an existing capability.
+  stage_change: An existing feature moving stage (e.g. Public Preview to GA).
+  default_change: A default value or behaviour changes, or something becomes on by default.
+  breaking_change: Existing workloads may behave differently or fail.
+  deprecation: Something is being deprecated, retired, or reaching end of life.
+  pricing: Billing, pricing, or cost change.
+  other: None of the above (e.g. docs, region availability).
+
+tags:
+  # Products (aligned to the databricks.com product menu, blog categories and docs sections).
+  # An item can have several; its single main product is `product_area` below. A tag is a product tag if a
+  # product area points at it (or it has `product: true`).
+  genie:
+    label: Genie
+    description: Genie spaces / Genie agents, Genie One, the Genie Conversation API, Genie in Slack/Teams.
+  aibi-dashboards:
+    label: AI/BI Dashboards
+    description: AI/BI (Lakeview) dashboards, embedding, scheduled reports.
+  ai-assistant:
+    label: AI Assistant
+    description: In-product AI assistance (Databricks Assistant / Genie Code, AI diagnose, AI insights, AI-generated comments or descriptions).
+  agents:
+    label: Agents
+    description: AI agents and agent tooling (Agent Bricks, Knowledge Assistant, Supervisor Agent, agent framework, tool calling, MCP).
+  model-serving:
+    label: Model Serving & AI Gateway
+    description: Model Serving endpoints, Foundation Model APIs, external models, AI Gateway (rate limits, guardrails, usage tracking).
+  ai-search:
+    label: AI Search
+    description: Vector Search and AI/hybrid search, embeddings indexes.
+  mlflow:
+    label: MLflow
+    description: MLflow tracking, tracing, evaluation, prompt registry, model registry in Unity Catalog.
+  machine-learning:
+    label: Machine learning
+    description: Traditional ML without LLMs (training, AutoML, feature store / feature serving, forecasting, GPU training).
+  databricks-sql:
+    label: Databricks SQL
+    description: SQL warehouses, SQL language features, query editor, AI functions in SQL, materialized views and streaming tables in DBSQL.
+  lakeflow-connect:
+    label: Lakeflow Connect
+    description: Managed ingestion connectors (SaaS apps, databases, files) and Zerobus ingest.
+  lakeflow-pipelines:
+    label: Lakeflow Pipelines
+    description: Lakeflow Spark Declarative Pipelines (formerly DLT), pipeline editor.
+  lakeflow-jobs:
+    label: Lakeflow Jobs
+    description: Jobs and orchestration (tasks, triggers, schedules, job monitoring).
+  streaming:
+    product: true  # a product tag with no product area of its own
+    label: Streaming
+    description: Structured Streaming, real-time mode, streaming sources and sinks.
+  lakebase:
+    label: Lakebase
+    description: Lakebase Postgres (OLTP) databases, branching, synced tables.
+  databricks-apps:
+    label: Databricks Apps
+    description: Databricks Apps hosting, AppKit, app resources and permissions.
+  unity-catalog:
+    label: Unity Catalog
+    description: Unity Catalog objects and features (catalogs, metric views, lineage, volumes, external locations, federation, discovery).
+  data-sharing:
+    label: Delta Sharing & Marketplace
+    description: Delta Sharing, Databricks Marketplace, Clean Rooms.
+  open-table-formats:
+    label: Delta & Iceberg
+    description: Delta Lake and Apache Iceberg table features, managed tables, predictive optimization, liquid clustering.
+  serverless-compute:
+    label: Compute & serverless
+    description: Serverless compute, classic clusters, Databricks Runtime, compute policies.
+  developer-tools:
+    label: Developer tools
+    description: Notebooks, workspace files, Git folders, IDE extensions, CLI, SDKs, Declarative Automation Bundles, Terraform, CI/CD.
+  # Cross-cutting topics
+  genai-llm:
+    label: Generative AI
+    description: Uses or exposes generative AI / large language models in any product (chat, completion, AI functions, LLM serving, AI features).
+  third-party-connector:
+    label: Third-party connector
+    description: Connects to or reads from a third-party SaaS, database or tool (federation, Partner Connect, connectors).
+  iam:
+    label: Identity & access (IAM)
+    description: Identity and authentication (SSO, OAuth, SCIM, users, groups, service principals, sessions, workspace access).
+  data-governance:
+    label: Data governance
+    description: Permissions and policies on data (privileges, ABAC, RBAC, row filters, column masks, governed tags).
+  network-security:
+    label: Network security
+    description: Private connectivity, firewalls, IP access lists, network policies, serverless egress control.
+  secrets-tokens:
+    label: Secrets & tokens
+    description: Secrets, credentials, personal access tokens, token scopes.
+  data-classification:
+    label: Data classification
+    description: Detecting, tagging or masking sensitive data.
+  observability:
+    label: Observability
+    description: Audit logs, system tables, monitoring, data quality monitoring, lineage, tracing.
+  compliance:
+    label: Compliance
+    description: Compliance security profile, certifications, data residency, regulated workloads.
+  # Review tags (concern: true): things customers may want to look at before enabling.
+  external-connectivity:
+    concern: true
+    label: External connectivity
+    description: Data or requests can leave Databricks to the internet or an external service (network access from UDFs, web search, external HTTP calls).
+  third-party-model:
+    concern: true
+    label: Third-party model
+    description: Connects to a genuinely third-party model provider the customer chooses and contracts with directly (e.g. external models in Model Serving / AI Gateway calling OpenAI, Anthropic or Google with the customer's own keys). NOT Databricks AI features that use Databricks' model partners (that is partner-powered-ai).
+  partner-powered-ai:
+    concern: true
+    label: Partner-powered AI
+    description: A Databricks AI feature (e.g. Genie, AI assistant, AI functions) that can use models operated by Databricks' model partners rather than Databricks-hosted models, governed by the "Partner-powered AI features" account / workspace setting.
+  stores-prompts-or-content:
+    concern: true
+    label: Stores prompts & responses
+    description: Stores or logs user prompts, model responses, conversation traces, or other user content.
+  enabled-by-default:
+    concern: true
+    label: On by default
+    description: Turns on automatically for existing workspaces or users unless an admin opts out.
+  breaking-change:
+    concern: true
+    label: Breaking change
+    description: May change results or break existing code, jobs or integrations.
+  deprecation-eol:
+    concern: true
+    label: Deprecation
+    description: A feature, API, runtime or behaviour is being retired.
+  pricing-change:
+    concern: true
+    label: Pricing change
+    description: New charges, price changes, or billing behaviour changes.
+# The single main product of each item. Names match the product tag labels; `tag` is added to the item's
+# tags automatically, so filtering by tag also finds items whose main product it is.
+product_areas:
+  Genie:                       { tag: genie }
+  AI/BI Dashboards:            { tag: aibi-dashboards }
+  AI Assistant:                { tag: ai-assistant }
+  Agents:                      { tag: agents }
+  Model Serving & AI Gateway:  { tag: model-serving }
+  AI Search:                   { tag: ai-search }
+  MLflow:                      { tag: mlflow }
+  Machine learning:            { tag: machine-learning }
+  Databricks SQL:              { tag: databricks-sql }
+  Lakeflow Connect:            { tag: lakeflow-connect }
+  Lakeflow Pipelines:          { tag: lakeflow-pipelines }
+  Lakeflow Jobs:               { tag: lakeflow-jobs }
+  Lakebase:                    { tag: lakebase }
+  Databricks Apps:             { tag: databricks-apps }
+  Unity Catalog:               { tag: unity-catalog }
+  Delta Sharing & Marketplace: { tag: data-sharing }
+  Delta & Iceberg:             { tag: open-table-formats }
+  Compute & serverless:        { tag: serverless-compute }
+  Developer tools:             { tag: developer-tools }
+  Security & identity:         {}
+  Networking:                  {}
+  Administration & billing:    {}
+  Other:                       {}
+# Maps system.billing.usage `billing_origin_product` to product areas (and optional tags), so workspace
+# usage can signal interest ("you use a lot of Lakeflow Jobs"). Unlisted products are ignored.
+usage_mapping:
+  JOBS:                        { areas: [Lakeflow Jobs] }
+  DLT:                         { areas: [Lakeflow Pipelines] }
+  LAKEFLOW_CONNECT:            { areas: [Lakeflow Connect], tags: [third-party-connector] }
+  SQL:                         { areas: [Databricks SQL] }
+  GENIE:                       { areas: [Genie] }
+  APPS:                        { areas: [Databricks Apps] }
+  LAKEBASE:                    { areas: [Lakebase] }
+  DATABASE:                    { areas: [Lakebase] }
+  MODEL_SERVING:               { areas: [Model Serving & AI Gateway], tags: [genai-llm] }
+  VECTOR_SEARCH:               { areas: [AI Search], tags: [genai-llm] }
+  AI_FUNCTIONS:                { areas: [Databricks SQL], tags: [genai-llm] }
+  AI_GATEWAY:                  { areas: [Model Serving & AI Gateway], tags: [genai-llm] }
+  AGENT_BRICKS:                { areas: [Agents], tags: [genai-llm] }
+  SUPERVISOR_AGENT:            { areas: [Agents], tags: [genai-llm] }
+  AGENT_EVALUATION:            { areas: [MLflow, Agents], tags: [genai-llm] }
+  AI_RUNTIME:                  { areas: [Machine learning] }
+  MODEL_TRAINING:              { areas: [Machine learning] }
+  FEATURE_STORE:               { areas: [Machine learning] }
+  ONLINE_TABLES:               { areas: [Machine learning] }
+  FOUNDATION_MODEL_TRAINING:   { areas: [Machine learning], tags: [genai-llm] }
+  SHARED_SERVERLESS_COMPUTE:   { areas: [Compute & serverless] }
+  LAKEHOUSE_MONITORING:        { areas: [Unity Catalog], tags: [observability] }
+  ALL_PURPOSE:                 { areas: [Compute & serverless, Developer tools] }
+  INTERACTIVE:                 { areas: [Compute & serverless, Developer tools] }
+  PREDICTIVE_OPTIMIZATION:     { areas: [Delta & Iceberg] }
+  DEFAULT_STORAGE:             { areas: [Delta & Iceberg] }
+  DATA_CLASSIFICATION:         { areas: [Unity Catalog], tags: [data-classification] }
+  DATA_QUALITY_MONITORING:     { areas: [Unity Catalog], tags: [observability] }
+  FINE_GRAINED_ACCESS_CONTROL: { areas: [Unity Catalog], tags: [data-governance] }
+  DATA_SHARING:                { areas: [Delta Sharing & Marketplace] }
+  CLEAN_ROOM:                  { areas: [Delta Sharing & Marketplace] }
+  NETWORKING:                  { areas: [Networking], tags: [network-security] }

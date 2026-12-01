@@ -1,0 +1,75 @@
+# Brickwatch: track Databricks features as they move through Beta -> Public Preview -> GA,
+# tag them (AI, egress, security, ...); the app shows them and sends each user's digest on their own schedule.
+bundle:
+  name: brickwatch
+
+include:
+  - resources/*.yml
+
+
+variables:
+  catalog:
+    description: Existing Unity Catalog catalog to write Brickwatch tables into.
+    default: main
+  schema:
+    description: Schema (created if missing) that holds all Brickwatch tables.
+    default: brickwatch
+  clouds:
+    description: Comma-separated clouds to track release notes for (aws, azure, gcp).
+    default: aws,azure,gcp
+  backfill_days:
+    description: History to load on each run (items older than this are kept but not re-read).
+    default: "365"
+  blog_sections:
+    description: Blog sections/subtopics to treat as announcements (comma-separated).
+    default: Platform,Engineering,News
+  lakebase_branch:
+    description: Lakebase branch for the app's subscriptions (projects/<project>/branches/<branch>).
+    default: projects/brickwatch/branches/production
+  lakebase_database:
+    description: Lakebase database resource name.
+    default: projects/brickwatch/branches/production/databases/databricks-postgres
+  lakebase_pg_database:
+    description: Postgres database name inside the Lakebase branch.
+    default: databricks_postgres
+  lakebase_endpoint:
+    description: Lakebase compute endpoint the job writes the app's data through.
+    default: projects/brickwatch/branches/production/endpoints/primary
+  lakebase_data_schema:
+    description: Postgres schema the job publishes the app's read-only data into (owned by the job's identity).
+    default: brickwatch_data
+  app_schema:
+    description: Postgres schema the app creates and owns in the Lakebase database (also the UC schema name once registered).
+    default: brickwatch
+  app_catalog:
+    description: UC catalog the app's Lakebase database is registered as (subscriptions are read from it).
+    default: brickwatch_app
+  usage_scope:
+    description: Usage-based interest from system.billing.usage for this "workspace" or the whole "account".
+    default: workspace
+  llm_endpoint:
+    description: Pay-per-token Foundation Model API endpoint used for tagging/classification.
+    default: databricks-claude-sonnet-5-5
+  embedding_endpoint:
+    description: Embedding endpoint used to link entries that describe the same feature.
+    default: databricks-gte-large-en
+  warehouse_id:
+    description: SQL warehouse used by the app and Genie agent.
+    lookup:
+      warehouse: Serverless Starter Warehouse
+
+targets:
+  dev:
+    default: true
+    mode: development
+    # Development mode pauses schedules by default; keep the daily refresh running so the app (and digests) stay current.
+    resources:
+      jobs:
+        brickwatch_refresh:
+          schedule:
+            pause_status: UNPAUSED
+
+  prod:
+    mode: production
+    workspace:
+      root_path: /Workspace/Shared/.bundle/${bundle.name}/${bundle.target}

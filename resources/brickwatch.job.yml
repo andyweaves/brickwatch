@@ -1,0 +1,117 @@
+resources:
+  jobs:
+    brickwatch_refresh:
+      name: brickwatch-refresh
+      description: Daily refresh of Databricks release notes, What's coming, blog announcements and workspace previews, then LLM tagging, feature linking and publishing to Lakebase for the app. Digests are sent by the app itself.
+
+      schedule:
+        quartz_cron_expression: "0 0 5 * * ?"   # daily 05:00 UTC (incremental: only new items cost model calls)
+        timezone_id: UTC
+
+      max_concurrent_runs: 1
+
+      parameters:
+        - name: catalog
+          default: ${var.catalog}
+        - name: schema
+          default: ${var.schema}
+        - name: clouds
+          default: ${var.clouds}
+        - name: backfill_days
+          default: ${var.backfill_days}
+        - name: blog_sections
+          default: ${var.blog_sections}
+        - name: llm_endpoint
+          default: ${var.llm_endpoint}
+        - name: embedding_endpoint
+          default: ${var.embedding_endpoint}
+        - name: app_catalog
+          default: ${var.app_catalog}
+        - name: app_schema
+          default: ${var.app_schema}
+        - name: app_service_principal
+          default: ${resources.apps.brickwatch_app.service_principal_client_id}
+        - name: usage_scope
+          default: ${var.usage_scope}
+        - name: lakebase_endpoint
+          default: ${var.lakebase_endpoint}
+        - name: lakebase_pg_database
+          default: ${var.lakebase_pg_database}
+        - name: lakebase_data_schema
+          default: ${var.lakebase_data_schema}
+        - name: enrich_limit
+          default: "6000"   # max distinct texts classified per run
+
+      tasks:
+        - task_key: setup
+          notebook_task:
+            notebook_path: ../src/00_setup.py
+
+        - task_key: ingest_release_notes
+          depends_on: [{ task_key: setup }]
+          max_retries: 2
+          min_retry_interval_millis: 60000
+          notebook_task:
+            notebook_path: ../src/01_ingest_release_notes.py
+
+        - task_key: ingest_whats_coming
+          depends_on: [{ task_key: setup }]
+          max_retries: 2
+          min_retry_interval_millis: 60000
+          notebook_task:
+            notebook_path: ../src/02_ingest_whats_coming.py
+
+        - task_key: ingest_previews
+          depends_on: [{ task_key: setup }]
+          notebook_task:
+            notebook_path: ../src/03_ingest_previews.py
+
+        - task_key: ingest_blog
+          depends_on: [{ task_key: setup }]
+          max_retries: 2
+          min_retry_interval_millis: 60000
+          notebook_task:
+            notebook_path: ../src/04_ingest_blog.py
+
+        - task_key: preview_audit
+          depends_on: [{ task_key: ingest_previews }]
+          run_if: ALL_DONE   # still useful if the previews snapshot was skipped (uses earlier snapshots)
+          notebook_task:
+            notebook_path: ../src/07_preview_audit.py
+
+        - task_key: enrich
+          depends_on:
+            - task_key: ingest_release_notes
+            - task_key: ingest_whats_coming
+            - task_key: ingest_previews
+            - task_key: ingest_blog
+          run_if: ALL_DONE   # tag whatever was ingested, even if one source failed
+          timeout_seconds: 7200
+          notebook_task:
+            notebook_path: ../src/05_enrich.py
+
+        - task_key: link_features
+          depends_on: [{ task_key: enrich }]
+          timeout_seconds: 7200
+          notebook_task:
+            notebook_path: ../src/06_link_features.py
+
+        - task_key: usage_interest
+          depends_on: [{ task_key: setup }]
+          notebook_task:
+            notebook_path: ../src/08_usage_interest.py
+
+        - task_key: publish_views
+          depends_on:
+            - task_key: link_features
+            - task_key: preview_audit
+            - task_key: usage_interest
+          run_if: ALL_DONE
+          notebook_task:
+            notebook_path: ../src/09_publish_views.py
+
+        - task_key: publish_lakebase
+          depends_on: [{ task_key: publish_views }]
+          notebook_task:
+            notebook_path: ../src/11_publish_lakebase.py
+
