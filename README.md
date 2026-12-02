@@ -20,8 +20,9 @@ deploy into your own workspace.
   acceptances and legal opt-ins (e.g. partner-powered AI features).
 - **Ask:** a Genie agent over the same data, e.g. *"Which previews have been enabled in my workspaces
   recently and by whom?"* or *"Has anyone accepted any change to ToS recently?"*.
-- **Digest (optional):** each user can get their tags' recent changes and what's coming up sent to Slack or
-  a webhook, hourly, daily or weekly in their own time zone.
+- **Digests (optional):** each user can send their tags' recent changes and what's coming up to one or more
+  Slack channels or webhooks, hourly, daily or weekly in their own time zone. Each destination follows the
+  user's tags or has its own (e.g. a team channel for security review tags).
 - **Usage hints:** product tags show each product's share of DBUs (this workspace or the whole account), from
   `system.billing.usage`.
 
@@ -126,8 +127,8 @@ Brickwatch schema. The app creates and owns its own Postgres schema (`brickwatch
   account settings and terms, across all workspaces in the account, to **everyone who can use the app**.
   Restrict the app's `CAN_USE` permission accordingly.
 - **The app runs as its service principal**, not as the signed-in user, so every user sees the same data.
-- **Digest webhook URLs are secrets.** They're stored in the app's Lakebase schema (`subscriptions`) and never
-  shown in full in the UI. The Lakebase database is also registered in Unity Catalog as `brickwatch_app`
+- **Digest webhook URLs are secrets.** They're stored in the app's Lakebase schema (`digest_destinations`) and
+  never shown in full in the UI. Users only ever see their own destinations. The Lakebase database is also registered in Unity Catalog as `brickwatch_app`
   (to let Genie see users' tags). Keep that catalog's access limited to its owner.
 - Feature text is sent to the Foundation Model endpoint you configure for tagging. Nothing is sent outside
   your Databricks account except digests, to the Slack or webhook URLs that users enter.

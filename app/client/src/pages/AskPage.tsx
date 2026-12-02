@@ -11,6 +11,7 @@ import type { GenieAttachmentResponse, GenieStatementResponse, GenieStreamEvent 
 import { ChevronRight } from 'lucide-react';
 import { useConfig } from '../lib/brickwatch';
 import { Markdown } from '../components/Markdown';
+import { MyTagsBar } from '../components/MyTagsBar';
 
 interface Turn {
   id: string;
@@ -155,9 +156,10 @@ export function AskPage() {
   return (
     <div className="mx-auto max-w-4xl space-y-4">
       <div>
-        <h2 className="text-2xl font-semibold tracking-tight">Ask</h2>
+        <h2 className="text-2xl font-semibold tracking-tight">Ask Genie</h2>
         <p className="text-sm text-muted-foreground">Ask about new and upcoming features, stage moves, review flags, preview changes across your workspaces, and terms accepted.</p>
       </div>
+      <MyTagsBar hint="Genie uses these when you ask about “me”, e.g. “What are the latest previews I might be interested in?”" />
       <Card className="rounded-xl">
         <CardHeader>
           <CardTitle className="eyebrow">Powered by Genie</CardTitle>

@@ -2,17 +2,11 @@
 //
 // - GET  /api/config                 namespace + identity disclosure for the client
 // - GET  /api/whoami                 signed-in user (from Databricks Apps forwarded headers)
-// - GET  /api/me                     the caller's followed tags + weekly digest channel (masked)
+// - GET  /api/me                     the caller's followed tags ("My tags") and clouds
 // - PUT  /api/me/tags                follow tags (and whether heavily used product areas count)
-// - PUT  /api/me/digest              set the weekly digest channel (Slack or generic webhook)
-// - DELETE /api/me/digest            stop the weekly digest
-// - POST /api/me/digest/test         send a test message to the digest channel
-// - PUT  /api/me/digest/schedule     digest schedule (off / hourly / daily / weekly, time zone) and lookback
-// - POST /api/me/digest/send-now     send a digest now with the current settings (doesn't affect the schedule)
-// Scheduled digests are sent by the app itself (server/routes/digest.ts).
+// - /api/me/destinations*            digest destinations and schedules (server/routes/digest.ts)
 //
-// Each user has one row in Lakebase `subscriptions` ("My tags"); the weekly job reads it to personalise Genie and
-// send digests (only rows with a channel).
+// Each user has one row in Lakebase `subscriptions` ("My tags"); the job reads it to personalise Genie.
 // - POST /api/ask                    Genie chat (SSE). Runs as the app service principal and appends
 //                                    "asked by: <email>" server-side so Genie can personalise answers.
 //
@@ -22,7 +16,7 @@
 import type { Application, Request, Response } from 'express';
 import { z } from 'zod';
 import { setupDataRoutes } from './data';
-import { digestMigrations, sendToChannel, setupDigestRoutes, startDigestScheduler } from './digest';
+import { digestMigrations, setupDigestRoutes, startDigestScheduler } from './digest';
 // Minimal shape of the genie plugin's stream events (the full union isn't exported from the server package).
 type GenieStreamEvent = { type: string } & Record<string, unknown>;
 
@@ -114,16 +108,6 @@ async function ensureSchema(appkit: BrickwatchAppKit) {
 // ------------------------------------------------------------------------------------------------
 // "My tags" profile
 // ------------------------------------------------------------------------------------------------
-const httpsUrl = z.string().url().refine((u) => {
-  try {
-    const url = new URL(u);
-    // https only, and no localhost / bare IPs (keeps the app from being used to probe internal hosts)
-    return url.protocol === 'https:' && !/^(localhost|\d+\.\d+\.\d+\.\d+|\[.*\])$/i.test(url.hostname);
-  } catch {
-    return false;
-  }
-}, 'Must be an https URL on a public hostname');
-
 const TagsBody = z.object({
   tags: z.array(z.string().max(60)).max(60).default([]),
   include_usage: z.boolean().default(false),
@@ -131,24 +115,9 @@ const TagsBody = z.object({
 });
 
 
-const DigestBody = z
-  .object({ channel_type: z.enum(['slack', 'webhook']), channel_url: httpsUrl })
-  .refine((s) => s.channel_type !== 'slack' || s.channel_url.startsWith('https://hooks.slack.com/'), {
-    message: 'Slack needs an incoming-webhook URL (https://hooks.slack.com/...)',
-    path: ['channel_url'],
-  });
+const PROFILE_COLUMNS = `tags, include_usage, clouds, updated_at`;
 
-const PROFILE_COLUMNS = `tags, include_usage, clouds, channel_type, digest_frequency, digest_hour, digest_weekday, digest_tz,
-  digest_lookback, last_digest_at,
-  (SELECT row_to_json(d) FROM (SELECT sent_at, trigger, status, recent_count, upcoming_count, detail
-     FROM ${LB_SCHEMA}.digest_deliveries WHERE subscription_id = subscriptions.id ORDER BY sent_at DESC LIMIT 1) d) AS last_delivery,
-  CASE WHEN channel_url IS NULL THEN NULL WHEN length(channel_url) > 12 THEN split_part(channel_url, '/', 3) || '/…' || right(channel_url, 4) ELSE '…' END AS channel_url_masked,
-  updated_at`;
-
-const EMPTY_PROFILE = {
-  tags: [] as string[], include_usage: false, clouds: [] as string[], channel_type: null, channel_url_masked: null, updated_at: null,
-  digest_frequency: 'weekly', digest_hour: 8, digest_weekday: 1, digest_tz: 'UTC', digest_lookback: 'since_last', last_digest_at: null, last_delivery: null,
-};
+const EMPTY_PROFILE = { tags: [] as string[], include_usage: false, clouds: [] as string[], updated_at: null };
 
 // ------------------------------------------------------------------------------------------------
 // Routes
@@ -221,48 +190,6 @@ export async function setupBrickwatchRoutes(appkit: BrickwatchAppKit) {
       }
       upsertProfile(email, 'tags = $2, include_usage = $3, clouds = $4', [parsed.data.tags, parsed.data.include_usage, parsed.data.clouds])
         .then((p) => res.json(p), fail(res, 'save your tags'));
-    });
-
-    app.put('/api/me/digest', (req, res) => {
-      const email = requireEmail(req, res);
-      if (!email) return;
-      const parsed = DigestBody.safeParse(req.body);
-      if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues.map((i) => i.message).join('; ') });
-        return;
-      }
-      upsertProfile(email, 'channel_type = $2, channel_url = $3', [parsed.data.channel_type, parsed.data.channel_url])
-        .then((p) => res.json(p), fail(res, 'save the digest channel'));
-    });
-
-    app.delete('/api/me/digest', (req, res) => {
-      const email = requireEmail(req, res);
-      if (!email) return;
-      upsertProfile(email, 'channel_type = NULL, channel_url = NULL', [])
-        .then((p) => res.json(p), fail(res, 'remove the digest channel'));
-    });
-
-    app.post('/api/me/digest/test', async (req, res) => {
-      const email = requireEmail(req, res);
-      if (!email) return;
-      try {
-        const { rows } = await appkit.lakebase.query(
-          `SELECT channel_type, channel_url FROM ${LB_SCHEMA}.subscriptions WHERE user_email = $1 AND channel_url IS NOT NULL ORDER BY created_at LIMIT 1`,
-          [email],
-        );
-        const sub = rows[0] as { channel_type: 'slack' | 'webhook'; channel_url: string } | undefined;
-        if (!sub) {
-          res.status(404).json({ error: 'No digest channel set' });
-          return;
-        }
-        await sendToChannel(sub.channel_type, sub.channel_url, {
-          text: ':white_check_mark: Brickwatch test. Your weekly digest of features matching your tags will arrive here.',
-          type: 'brickwatch.test',
-        });
-        res.json({ ok: true });
-      } catch (err) {
-        res.status(502).json({ error: `Test failed: ${(err as Error).message}` });
-      }
     });
 
     // Genie chat as the app service principal, with the caller's identity added server-side.
