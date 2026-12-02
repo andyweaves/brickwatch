@@ -18,7 +18,7 @@ const dest: Dest = {
   id: '00000000-0000-0000-0000-000000000000', user_email: 'demo@example.com', name: '#data-platform alerts',
   tags: ['unity-catalog', 'genie', 'agents', 'genai-llm', 'network-security', 'external-connectivity', 'breaking-change'],
   clouds: ['aws'], include_usage: false, use_my_tags: false, channel_type: 'slack', channel_url: '', digest_lookback: '7', last_digest_at: null,
-  include_upcoming: true, include_buttons: true, activity: [],
+  include_upcoming: true, upcoming_days: 90, include_buttons: true, activity: [],
 };
 const tagLabels = (await client.query('SELECT label FROM brickwatch_data.tags WHERE tag = ANY($1) ORDER BY sort_order', [dest.tags])).rows.map((r) => String(r.label));
 const items = await digestItems(appkit, dest, new Date(Date.now() - 7 * 86_400_000));
