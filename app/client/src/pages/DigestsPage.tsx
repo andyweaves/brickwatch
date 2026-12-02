@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useLocation } from 'react-router';
 import {
-  Alert, AlertDescription, Button, Empty, EmptyDescription, EmptyHeader, EmptyTitle, Input, Label,
+  Alert, AlertDescription, Button, Checkbox, Empty, EmptyDescription, EmptyHeader, EmptyTitle, Input, Label,
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Switch,
 } from '@databricks/appkit-ui/react';
 import { BellRing, Hash, Plus, Send, Trash2, Webhook } from 'lucide-react';
@@ -16,11 +16,13 @@ import { useTagsSheet } from '../components/MyTagsBar';
 type Freq = 'off' | 'hourly' | 'daily' | 'weekly';
 type Lookback = 'since_last' | '7' | '30' | '90';
 
-interface Delivery { sent_at: string; trigger: string; status: string; recent_count: number; upcoming_count: number; detail: string | null }
+type ActivityKind = 'workspace' | 'account' | 'terms';
+interface Delivery { sent_at: string; trigger: string; status: string; recent_count: number; upcoming_count: number; activity_count?: number; detail: string | null }
 interface Destination {
   id: string; name: string; channel_type: 'slack' | 'webhook'; channel_url_masked: string; enabled: boolean;
   digest_frequency: Freq; digest_hour: number; digest_weekday: number; digest_tz: string; digest_lookback: Lookback;
   use_my_tags: boolean; tags: string[]; clouds: string[]; include_usage: boolean;
+  include_upcoming: boolean; include_buttons: boolean; activity: ActivityKind[];
   updated_at: string; last_delivery: Delivery | null;
 }
 interface Draft extends Omit<Destination, 'id' | 'channel_url_masked' | 'updated_at' | 'last_delivery'> { channel_url: string }
@@ -30,20 +32,29 @@ const LOOKBACK: [Lookback, string][] = [['since_last', 'Since the last digest'],
 const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const HOURS = Array.from({ length: 24 }, (_, h) => h);
 const hourLabel = (h: number) => new Date(2000, 0, 1, h).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+const ACTIVITY: [ActivityKind, string, string][] = [
+  ['workspace', 'Workspace previews', 'switched on or off in any workspace in the account'],
+  ['account', 'Account settings & previews', 'changed in the account console (shown as setting keys)'],
+  ['terms', 'Terms & consents', 'terms accepted, partner-powered AI and serverless opt-ins'],
+];
 const browserTz = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
 const normalise = (d: Destination): Destination => ({
   ...d, tags: asArray(d.tags), clouds: asArray(d.clouds),
   enabled: String(d.enabled) === 'true', use_my_tags: String(d.use_my_tags) === 'true', include_usage: String(d.include_usage) === 'true',
+  include_upcoming: String(d.include_upcoming) !== 'false', include_buttons: String(d.include_buttons) !== 'false',
+  activity: asArray(d.activity) as ActivityKind[],
   digest_hour: Number(d.digest_hour), digest_weekday: Number(d.digest_weekday),
 });
 
 const toDraft = (d: Destination | null, n: number): Draft => d
   ? { name: d.name, channel_type: d.channel_type, channel_url: '', enabled: d.enabled, digest_frequency: d.digest_frequency, digest_hour: d.digest_hour,
       digest_weekday: d.digest_weekday, digest_tz: d.digest_tz, digest_lookback: d.digest_lookback, use_my_tags: d.use_my_tags,
-      tags: d.tags, clouds: d.clouds, include_usage: d.include_usage }
+      tags: d.tags, clouds: d.clouds, include_usage: d.include_usage,
+      include_upcoming: d.include_upcoming, include_buttons: d.include_buttons, activity: d.activity }
   : { name: n ? `Digest ${n + 1}` : 'My digest', channel_type: 'slack', channel_url: '', enabled: true, digest_frequency: 'weekly', digest_hour: 8,
-      digest_weekday: 1, digest_tz: browserTz(), digest_lookback: 'since_last', use_my_tags: true, tags: [], clouds: [], include_usage: false };
+      digest_weekday: 1, digest_tz: browserTz(), digest_lookback: 'since_last', use_my_tags: true, tags: [], clouds: [], include_usage: false,
+      include_upcoming: true, include_buttons: true, activity: [] };
 
 function scheduleSummary(d: Draft): string {
   if (!d.enabled) return 'Paused: nothing is sent on a schedule.';
@@ -181,13 +192,43 @@ function DestinationCard({ dest, index, highlighted, onSaved, onCancelNew }: {
               <TagPicker idPrefix={id} value={{ tags: draft.tags, clouds: draft.clouds, include_usage: draft.include_usage }} onChange={(v) => set(v)} />
             </div>
           )}
-          {effectiveTags.length === 0 && <p className="text-xs text-destructive">No tags selected: nothing will be sent until you pick some.</p>}
+          {effectiveTags.length === 0 && (draft.activity.length
+            ? <p className="text-xs text-muted-foreground">No tags selected: this destination only gets account activity.</p>
+            : <p className="text-xs text-destructive">No tags selected: nothing will be sent until you pick some tags or activity below.</p>)}
+        </fieldset>
+
+        <fieldset className="space-y-2">
+          <legend className="eyebrow mb-1">What to include</legend>
+          <p className="text-xs text-muted-foreground">Recent changes for the tags above are always included.</p>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <label className="flex items-start gap-2 text-sm">
+              <Checkbox checked={draft.include_upcoming} onCheckedChange={(v) => set({ include_upcoming: v === true })} className="mt-0.5" />
+              <span><b className="font-medium">🗓️ Coming up</b><br /><span className="text-xs text-muted-foreground">What’s coming in the next 90 days for these tags</span></span>
+            </label>
+            <label className="flex items-start gap-2 text-sm">
+              <Checkbox checked={draft.include_buttons} onCheckedChange={(v) => set({ include_buttons: v === true })} className="mt-0.5" />
+              <span><b className="font-medium">🔘 Buttons</b><br /><span className="text-xs text-muted-foreground">Open Brickwatch, Edit tags and Change schedule links</span></span>
+            </label>
+          </div>
+          <div className="space-y-2 rounded-xl border bg-background p-3">
+            <p className="text-sm"><b className="font-medium">🔎 Activity in this account</b> <span className="text-xs text-muted-foreground">(not filtered by tags; same period as the digest, on and off)</span></p>
+            <div className="grid gap-2 sm:grid-cols-3">
+              {ACTIVITY.map(([k, label, hint]) => (
+                <label key={k} className="flex items-start gap-2 text-sm">
+                  <Checkbox checked={draft.activity.includes(k)} className="mt-0.5"
+                    onCheckedChange={(v) => set({ activity: v === true ? [...draft.activity, k] : draft.activity.filter((x) => x !== k) })} />
+                  <span>{label}<br /><span className="text-xs text-muted-foreground">{hint}</span></span>
+                </label>
+              ))}
+            </div>
+            {draft.activity.length > 0 && <p className="text-xs text-muted-foreground">Shows who made each change: emails are visible to everyone in the channel.</p>}
+          </div>
         </fieldset>
 
         {dest?.last_delivery && (
           <p className="text-xs text-muted-foreground">
             Last digest: {fmtDateTime(dest.last_delivery.sent_at)}{dest.last_delivery.trigger === 'now' ? ' (sent now)' : ''},{' '}
-            {dest.last_delivery.status === 'sent' ? `${dest.last_delivery.recent_count} recent, ${dest.last_delivery.upcoming_count} coming up` : `failed (${dest.last_delivery.detail ?? 'unknown error'})`}.
+            {dest.last_delivery.status === 'sent' ? `${dest.last_delivery.recent_count} recent, ${dest.last_delivery.upcoming_count} coming up${dest.last_delivery.activity_count ? `, ${dest.last_delivery.activity_count} activity` : ''}` : `failed (${dest.last_delivery.detail ?? 'unknown error'})`}.
           </p>
         )}
         {msg && <Alert variant={msg.ok ? 'default' : 'destructive'}><AlertDescription>{msg.text}</AlertDescription></Alert>}
@@ -206,9 +247,10 @@ function DestinationCard({ dest, index, highlighted, onSaved, onCancelNew }: {
                 <Button type="button" size="sm" className="rounded-full bg-brand text-brand-foreground hover:bg-brand/90" disabled={busy || dirty}
                   title={dirty ? 'Save your changes first' : undefined}
                   onClick={() => run(async () => {
-                    const r = await api<{ recent: number; upcoming: number; destinations: Destination[] }>(`/api/me/destinations/${dest.id}/send-now`, { method: 'POST' });
+                    const r = await api<{ recent: number; upcoming: number; activity: number; destinations: Destination[] }>(`/api/me/destinations/${dest.id}/send-now`, { method: 'POST' });
                     onSaved(r.destinations); // refreshes "Last digest"
-                    return `Sent: ${r.recent} recent change${r.recent === 1 ? '' : 's'} and ${r.upcoming} coming up. This doesn’t change the schedule.`;
+                    const extra = [draft.include_upcoming ? `${r.upcoming} coming up` : '', draft.activity.length ? `${r.activity} activity` : ''].filter(Boolean);
+                    return `Sent: ${r.recent} recent change${r.recent === 1 ? '' : 's'}${extra.length ? `, ${extra.join(', ')}` : ''}. This doesn’t change the schedule.`;
                   })}><Send className="size-3.5" /> Send now</Button>
                 <Button type="button" size="sm" variant={confirmRemove ? 'destructive' : 'ghost'} className="rounded-full" disabled={busy}
                   onClick={() => (confirmRemove
