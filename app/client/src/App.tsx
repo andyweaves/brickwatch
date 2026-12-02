@@ -1,14 +1,16 @@
 import { createBrowserRouter, Navigate, NavLink, Outlet, RouterProvider } from 'react-router';
-import { Activity, MessageSquareText, Sparkles } from 'lucide-react';
+import { Activity, BellRing, MessageSquareText, Sparkles } from 'lucide-react';
 import { ConfigProvider, useConfig, useApi, fmtDateTime, str } from './lib/brickwatch';
 import { WhatsNewPage } from './pages/WhatsNewPage';
 import { ActivityPage } from './pages/ActivityPage';
 import { AskPage } from './pages/AskPage';
+import { DigestsPage } from './pages/DigestsPage';
 
 const NAV = [
   { to: '/', label: 'What’s new', icon: Sparkles, end: true },
   { to: '/activity', label: 'Previews & activity', icon: Activity },
-  { to: '/ask', label: 'Ask', icon: MessageSquareText },
+  { to: '/digests', label: 'Digests', icon: BellRing },
+  { to: '/ask', label: 'Ask Genie', icon: MessageSquareText },
 ];
 
 /** Segmented, pill-shaped tab bar (navy when selected). */
@@ -68,6 +70,7 @@ const router = createBrowserRouter([
     children: [
       { path: '/', element: <WhatsNewPage /> },
       { path: '/activity', element: <ActivityPage /> },
+      { path: '/digests', element: <DigestsPage /> },
       { path: '/ask', element: <AskPage /> },
       { path: '*', element: <Navigate to="/" replace /> },
     ],

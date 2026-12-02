@@ -1,13 +1,13 @@
-// What's new: one feed of stage moves and upcoming changes, filtered by the user's followed tags ("For me")
-// or showing everything, grouped by week. Click a card for the feature's history and sources.
+// What's new: one feed of stage moves and upcoming changes, filtered by the user's followed tags ("My tags")
+// or showing everything ("All"), grouped by week. Click a card for the feature's history and sources.
 import { useMemo, useState } from 'react';
 import {
   Button, Empty, EmptyDescription, EmptyHeader, EmptyTitle, Input, Skeleton,
 } from '@databricks/appkit-ui/react';
-import { ArrowRight, CalendarClock, ExternalLink, Search, SlidersHorizontal } from 'lucide-react';
+import { ArrowRight, CalendarClock, ExternalLink, Search } from 'lucide-react';
 import { useApi, useProfile, useTagLabel, StageBadge, TagBadges, QueryError, fmtDate, weekLabel, str, asArray, whenLabel } from '../lib/brickwatch';
 import { FeatureDetailSheet } from '../components/FeatureDetail';
-import { MyTagsSheet } from '../components/MyTagsSheet';
+import { MyTagsBar, useTagsSheet } from '../components/MyTagsBar';
 import { FeatureTimeline } from '../components/FeatureTimeline';
 
 const isTrue = (v: unknown) => v === true || v === 'true';
@@ -82,13 +82,12 @@ function FeedCard({ r, onOpen }: { r: Row; onOpen: () => void }) {
 }
 
 export function WhatsNewPage() {
-  const { profile, error: profileError, reload } = useProfile();
-  const tagLabel = useTagLabel();
+  const { profile, error: profileError } = useProfile();
   const [mode, setMode] = useState<'me' | 'all'>('me');
   const [days, setDays] = useState<'30' | '90' | '180'>('90');
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
-  const [tagsOpen, setTagsOpen] = useState(false);
+  const [, setTagsOpen] = useTagsSheet();
   const [open, setOpen] = useState<{ id: string; name: string } | null>(null);
   const [view, setView] = useState<'cards' | 'timeline'>('cards');
 
@@ -123,23 +122,7 @@ export function WhatsNewPage() {
         </div>
       </div>
 
-      {/* My tags bar */}
-      <div className="flex flex-wrap items-center gap-2 rounded-xl border bg-card p-3">
-        <span className="eyebrow mr-1">My tags</span>
-        {profileError ? (
-          <span className="text-sm text-destructive">Couldn’t load your tags. <button type="button" className="underline" onClick={reload}>Retry</button></span>
-        ) : profile === null ? (
-          <span className="text-sm text-muted-foreground">Loading…</span>
-        ) : myTags.length === 0 ? (
-          <span className="text-sm text-muted-foreground">None yet</span>
-        ) : (
-          myTags.slice(0, 8).map((t) => <span key={t} className="rounded-full bg-secondary px-2.5 py-0.5 text-[13px] font-medium">{tagLabel(t)}</span>)
-        )}
-        {myTags.length > 8 && <span className="text-sm text-muted-foreground">+{myTags.length - 8}</span>}
-        <Button size="sm" variant={myTags.length ? 'outline' : 'default'} className={`ml-auto rounded-full ${myTags.length ? '' : 'bg-brand text-brand-foreground hover:bg-brand/90'}`} onClick={() => setTagsOpen(true)}>
-          <SlidersHorizontal className="size-3.5" /> {myTags.length ? 'Edit' : 'Pick tags'}
-        </Button>
-      </div>
+      <MyTagsBar />
 
       {/* Controls */}
       <div className="flex flex-wrap items-center gap-2">
@@ -211,7 +194,6 @@ export function WhatsNewPage() {
       ))}
       {view === 'cards' && data && data.length >= 300 && <p className="text-center text-xs text-muted-foreground">Showing the latest 300. Narrow the period or search to see more.</p>}
 
-      <MyTagsSheet open={tagsOpen} onOpenChange={setTagsOpen} />
       <FeatureDetailSheet feature={open} onClose={() => setOpen(null)} />
     </div>
   );

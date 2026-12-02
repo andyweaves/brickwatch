@@ -219,21 +219,13 @@ export function SourceLink({ url, children }: { url: unknown; children: ReactNod
 }
 
 // ------------------------------------------------------------------------------------------------
-// The signed-in user's profile: followed tags and the optional weekly digest channel (/api/me).
+// The signed-in user's profile: followed tags and clouds ("My tags", /api/me). Digest destinations live on
+// the Digests page (/api/me/destinations).
 // ------------------------------------------------------------------------------------------------
 export interface Profile {
   tags: string[];
   include_usage: boolean;
   clouds: string[]; // empty = all clouds
-  digest_frequency: 'off' | 'hourly' | 'daily' | 'weekly';
-  digest_hour: number; // 0-23, in digest_tz
-  digest_weekday: number; // ISO: 1 = Monday
-  digest_tz: string;
-  digest_lookback: 'since_last' | '7' | '30' | '90';
-  last_digest_at: string | null;
-  last_delivery: { sent_at: string; trigger: string; status: string; recent_count: number; upcoming_count: number; detail: string | null } | null;
-  channel_type: 'slack' | 'webhook' | null;
-  channel_url_masked: string | null;
 }
 
 interface ProfileState {
@@ -241,16 +233,12 @@ interface ProfileState {
   error: string | null;
   reload: () => void;
   saveTags: (tags: string[], includeUsage?: boolean, clouds?: string[]) => Promise<void>;
-  saveDigest: (channelType: 'slack' | 'webhook', url: string) => Promise<void>;
-  removeDigest: () => Promise<void>;
-  testDigest: () => Promise<void>;
-  sendDigestNow: () => Promise<{ recent: number; upcoming: number }>;
-  saveSchedule: (s: Pick<Profile, 'digest_frequency' | 'digest_hour' | 'digest_weekday' | 'digest_tz' | 'digest_lookback'>) => Promise<void>;
 }
 
 const ProfileContext = createContext<ProfileState | null>(null);
 
-async function api<T>(url: string, init?: RequestInit): Promise<T> {
+/** JSON fetch that throws the server's `error` message on failure. */
+export async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const r = await fetch(url, { ...init, headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) } });
   const body = (await r.json().catch(() => ({}))) as T & { error?: string };
   if (!r.ok) throw new Error(body.error ?? `${url} returned ${r.status}`);
@@ -265,40 +253,24 @@ function ProfileProvider({ children }: { children: ReactNode }) {
     api<Profile>('/api/me').then((p) => { setProfile({ ...p, tags: asArray(p.tags), clouds: asArray(p.clouds) }); setError(null); }, (e: Error) => setError(e.message));
   }, []);
   useEffect(load, [load]);
-  const reload = load;
 
-  const state = useMemo<ProfileState>(() => {
-    const apply = (p: Profile) => setProfile({ ...p, tags: asArray(p.tags), clouds: asArray(p.clouds) });
-    return {
-      profile,
-      error,
-      reload,
-      saveTags: async (tags, includeUsage, clouds) => {
-        const prev = profile;
-        const body = { tags, include_usage: includeUsage ?? profile?.include_usage ?? false, clouds: clouds ?? profile?.clouds ?? [] };
-        setProfile((p) => (p ? { ...p, ...body } : p)); // optimistic
-        try {
-          apply(await api<Profile>('/api/me/tags', { method: 'PUT', body: JSON.stringify(body) }));
-        } catch (e) {
-          setProfile(prev);
-          throw e;
-        }
-      },
-      saveDigest: async (channel_type, channel_url) => apply(await api<Profile>('/api/me/digest', { method: 'PUT', body: JSON.stringify({ channel_type, channel_url }) })),
-      removeDigest: async () => apply(await api<Profile>('/api/me/digest', { method: 'DELETE' })),
-      testDigest: async () => { await api('/api/me/digest/test', { method: 'POST' }); },
-      sendDigestNow: async () => {
-        const r = await api<{ recent: number; upcoming: number }>('/api/me/digest/send-now', { method: 'POST' });
-        load();
-        return r;
-      },
-      saveSchedule: async (sched) => {
-        setProfile((p) => (p ? { ...p, ...sched } : p)); // optimistic
-        await api('/api/me/digest/schedule', { method: 'PUT', body: JSON.stringify(sched) });
-        load();
-      },
-    };
-  }, [profile, error, reload, load]);
+  const state = useMemo<ProfileState>(() => ({
+    profile,
+    error,
+    reload: load,
+    saveTags: async (tags, includeUsage, clouds) => {
+      const prev = profile;
+      const body = { tags, include_usage: includeUsage ?? profile?.include_usage ?? false, clouds: clouds ?? profile?.clouds ?? [] };
+      setProfile((p) => (p ? { ...p, ...body } : p)); // optimistic
+      try {
+        const p = await api<Profile>('/api/me/tags', { method: 'PUT', body: JSON.stringify(body) });
+        setProfile({ ...p, tags: asArray(p.tags), clouds: asArray(p.clouds) });
+      } catch (e) {
+        setProfile(prev);
+        throw e;
+      }
+    },
+  }), [profile, error, load]);
 
   return <ProfileContext.Provider value={state}>{children}</ProfileContext.Provider>;
 }

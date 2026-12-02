@@ -1,13 +1,26 @@
-// Digests: built from the Lakebase copy of Brickwatch's data and sent to each user's Slack / webhook channel on
-// the schedule they chose (hourly, daily or weekly, in their own time zone), or on demand ("Send my digest now").
+// Digests: built from the Lakebase copy of Brickwatch's data and sent to each of a user's destinations (Slack or a
+// generic webhook) on that destination's schedule (hourly, daily or weekly, in its own time zone), or on demand.
 //
-// Contents, filtered by the user's tags (plus heavily used products if include_usage) and clouds:
+// Each user can have several destinations (Lakebase `digest_destinations`, max MAX_DESTINATIONS). A destination
+// either follows the user's "My tags" (tags, clouds, heavy-usage switch in `subscriptions`) or has its own.
+// Contents:
 //   - Recent changes: stage moves and newly listed What's coming entries within the lookback
-//     (since the last digest, or the last 7 / 30 / 90 days)
+//     (since that destination's last digest, or the last 7 / 30 / 90 days)
 //   - Coming up: What's coming entries with an expected date in the next 90 days, soonest first
 //
 // Scheduled sends are claimed atomically (last_digest_at compare-and-set), so restarts or several app instances
 // never send the same digest twice. Every send is recorded in digest_deliveries.
+//
+// Privacy: every route is scoped to the signed-in user's email (destination id AND user_email), and channel URLs
+// are never returned to the browser, only a masked form.
+//
+// Routes:
+//   GET    /api/me/destinations               the caller's destinations (URLs masked)
+//   POST   /api/me/destinations               add one
+//   PUT    /api/me/destinations/:id           update one (channel_url optional: omitted = unchanged)
+//   DELETE /api/me/destinations/:id           remove one
+//   POST   /api/me/destinations/:id/test      send a test message
+//   POST   /api/me/destinations/:id/send-now  send a digest now (doesn't change the schedule)
 
 import type { Application, Request, Response } from 'express';
 import { z } from 'zod';
@@ -19,23 +32,25 @@ interface Lakebase {
 const DATA = (process.env.BRICKWATCH_DATA_SCHEMA ?? 'brickwatch_data').replace(/[^a-z0-9_]/gi, '');
 const CHECK_EVERY_MS = 5 * 60_000;
 const UPCOMING_DAYS = 90;
+const MAX_DESTINATIONS = 10;
 
 export const FREQUENCIES = ['off', 'hourly', 'daily', 'weekly'] as const;
 export const LOOKBACKS = ['since_last', '7', '30', '90'] as const;
 
 export function digestMigrations(schema: string): string[] {
   const t = `${schema}.subscriptions`;
+  const d = `${schema}.digest_destinations`;
   return [
-    // Existing channels keep the old behaviour (weekly, Monday morning) until the user changes it.
+    // v4 (single channel per user, on subscriptions). Kept so older databases upgrade in order.
     `ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS digest_frequency TEXT NOT NULL DEFAULT 'weekly'`,
     `ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS digest_hour INT NOT NULL DEFAULT 8`,
-    `ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS digest_weekday INT NOT NULL DEFAULT 1`, // ISO: 1 = Monday
+    `ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS digest_weekday INT NOT NULL DEFAULT 1`,
     `ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS digest_tz TEXT NOT NULL DEFAULT 'UTC'`,
     `ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS digest_lookback TEXT NOT NULL DEFAULT 'since_last'`,
     `ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS last_digest_at TIMESTAMPTZ`,
     `CREATE TABLE IF NOT EXISTS ${schema}.digest_deliveries (
        id              BIGSERIAL PRIMARY KEY,
-       subscription_id UUID NOT NULL,
+       subscription_id UUID,
        user_email      TEXT NOT NULL,
        sent_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
        trigger         TEXT NOT NULL,          -- scheduled | now
@@ -46,17 +61,65 @@ export function digestMigrations(schema: string): string[] {
        detail          TEXT
      )`,
     `CREATE INDEX IF NOT EXISTS digest_deliveries_user_idx ON ${schema}.digest_deliveries (user_email, sent_at DESC)`,
+    // v5: several destinations per user, each with its own schedule and (optionally) its own tags.
+    `CREATE TABLE IF NOT EXISTS ${d} (
+       id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+       user_email       TEXT NOT NULL,
+       name             TEXT NOT NULL,
+       channel_type     TEXT NOT NULL CHECK (channel_type IN ('slack', 'webhook')),
+       channel_url      TEXT NOT NULL,
+       enabled          BOOLEAN NOT NULL DEFAULT TRUE,
+       digest_frequency TEXT NOT NULL DEFAULT 'weekly',
+       digest_hour      INT NOT NULL DEFAULT 8,
+       digest_weekday   INT NOT NULL DEFAULT 1,     -- ISO: 1 = Monday
+       digest_tz        TEXT NOT NULL DEFAULT 'UTC',
+       digest_lookback  TEXT NOT NULL DEFAULT 'since_last',
+       use_my_tags      BOOLEAN NOT NULL DEFAULT TRUE,
+       tags             TEXT[] NOT NULL DEFAULT '{}',
+       clouds           TEXT[] NOT NULL DEFAULT '{}',
+       include_usage    BOOLEAN NOT NULL DEFAULT FALSE,
+       last_digest_at   TIMESTAMPTZ,
+       created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+       updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+     )`,
+    `CREATE INDEX IF NOT EXISTS digest_destinations_user_idx ON ${d} (user_email)`,
+    `ALTER TABLE ${schema}.digest_deliveries ALTER COLUMN subscription_id DROP NOT NULL`,
+    `ALTER TABLE ${schema}.digest_deliveries ADD COLUMN IF NOT EXISTS destination_id UUID`,
+    `CREATE INDEX IF NOT EXISTS digest_deliveries_dest_idx ON ${schema}.digest_deliveries (destination_id, sent_at DESC)`,
+    // Move each v4 channel into a destination (keeping its schedule and history), then clear it from
+    // subscriptions, so the webhook URL lives in one place only. One statement, so it's all or nothing.
+    `WITH src AS (
+       SELECT s.* FROM ${t} s
+       WHERE s.channel_url IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ${d} x WHERE x.user_email = s.user_email)
+     ), ins AS (
+       INSERT INTO ${d} (user_email, name, channel_type, channel_url, digest_frequency, digest_hour, digest_weekday,
+                         digest_tz, digest_lookback, last_digest_at)
+       SELECT user_email, CASE channel_type WHEN 'slack' THEN 'Slack' ELSE 'Webhook' END, channel_type, channel_url,
+              digest_frequency, digest_hour, digest_weekday, digest_tz, digest_lookback, last_digest_at
+       FROM src RETURNING id, user_email
+     ), hist AS (
+       UPDATE ${schema}.digest_deliveries dd SET destination_id = ins.id
+       FROM ins, src WHERE dd.subscription_id = src.id AND src.user_email = ins.user_email AND dd.destination_id IS NULL
+     )
+     UPDATE ${t} SET channel_url = NULL, channel_type = NULL WHERE user_email IN (SELECT user_email FROM ins)`,
   ];
 }
 
-export async function sendToChannel(type: 'slack' | 'webhook', url: string, payload: { text: string; [k: string]: unknown }) {
-  const body = type === 'slack' ? { text: payload.text } : payload;
+// ------------------------------------------------------------------------------------------------
+// Sending
+// ------------------------------------------------------------------------------------------------
+type Block = Record<string, unknown>;
+
+/** Slack gets Block Kit (with `text` as the notification fallback); generic webhooks get the whole JSON payload. */
+export async function sendToChannel(type: 'slack' | 'webhook', url: string, payload: { text: string; blocks?: Block[]; [k: string]: unknown }) {
+  const { blocks, ...rest } = payload;
+  const body = type === 'slack' ? { text: payload.text, ...(blocks ? { blocks } : {}) } : rest;
   const resp = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
   if (!resp.ok) throw new Error(`Channel responded ${resp.status}`);
 }
 
-interface Sub {
-  id: string; user_email: string; tags: string[]; clouds: string[]; include_usage: boolean;
+interface Dest {
+  id: string; user_email: string; name: string; tags: string[]; clouds: string[]; include_usage: boolean; use_my_tags: boolean;
   channel_type: 'slack' | 'webhook'; channel_url: string; digest_lookback: string; last_digest_at: Date | null;
 }
 
@@ -64,28 +127,27 @@ interface Item {
   section: 'recent' | 'upcoming'; kind: string; title: string; stage_label: string | null; product_area: string | null;
   url: string | null; change_type: string | null; cloud: string | null; expected_when: string | null; event_at: string | null;
   review: string[];
-  matched: string[]; // labels of the user's own tags this item has
+  matched: string[]; // labels of the destination's tags this item has
   via_usage: string[]; // labels of heavily used products it matched through (include_usage)
 }
 
 const text = (v: unknown) => (typeof v === 'string' ? v : null);
+const strings = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
 const toItem = (r: Record<string, unknown>): Item => ({
   section: r.section === 'upcoming' ? 'upcoming' : 'recent', kind: String(r.kind), title: String(r.title),
   stage_label: text(r.stage_label), product_area: text(r.product_area), url: text(r.url), change_type: text(r.change_type),
   cloud: text(r.cloud), expected_when: text(r.expected_when),
   event_at: r.event_at instanceof Date ? r.event_at.toISOString() : text(r.event_at),
-  review: Array.isArray(r.review) ? r.review.map(String) : [],
-  matched: Array.isArray(r.matched) ? r.matched.map(String) : [],
-  via_usage: Array.isArray(r.via_usage) ? r.via_usage.map(String) : [],
+  review: strings(r.review), matched: strings(r.matched), via_usage: strings(r.via_usage),
 });
 
-function sinceFor(sub: Sub): Date {
-  const days = sub.digest_lookback === 'since_last' ? null : Number(sub.digest_lookback);
+function sinceFor(d: Dest): Date {
+  const days = d.digest_lookback === 'since_last' ? null : Number(d.digest_lookback);
   if (days) return new Date(Date.now() - days * 86_400_000);
-  return sub.last_digest_at ?? new Date(Date.now() - 7 * 86_400_000); // first digest: last 7 days
+  return d.last_digest_at ?? new Date(Date.now() - 7 * 86_400_000); // first digest: last 7 days
 }
 
-async function digestItems(appkit: Lakebase, sub: Sub, since: Date): Promise<Item[]> {
+async function digestItems(appkit: Lakebase, d: Dest, since: Date): Promise<Item[]> {
   const { rows } = await appkit.lakebase.query(
     `WITH heavy AS (
        SELECT CASE WHEN $3 THEN coalesce((SELECT array_agg(tag) FROM ${DATA}.tags WHERE is_interest AND NOT tag = ANY($1::text[])), '{}') ELSE '{}' END AS tags
@@ -116,83 +178,178 @@ async function digestItems(appkit: Lakebase, sub: Sub, since: Date): Promise<Ite
        WHERE kind = 'coming_soon' AND expected_date BETWEEN current_date AND current_date + ${UPCOMING_DAYS}
        ORDER BY (matched IS NULL), expected_date LIMIT 15
      ) upcoming`,
-    [sub.tags, sub.clouds, sub.include_usage, since],
+    [d.tags, d.clouds, d.include_usage, since],
   );
   return rows.map(toItem);
 }
 
-function periodLabel(sub: Sub, since: Date): string {
-  if (sub.digest_lookback !== 'since_last') return `last ${sub.digest_lookback} days`;
-  return `since ${since.toISOString().slice(0, 10)}`;
+async function tagLabels(appkit: Lakebase, tags: string[]): Promise<string[]> {
+  if (!tags.length) return [];
+  const { rows } = await appkit.lakebase.query(`SELECT label FROM ${DATA}.tags WHERE tag = ANY($1::text[]) ORDER BY sort_order`, [tags]);
+  return rows.map((r) => String(r.label));
 }
 
-/** Slack mrkdwn text (also the "text" field for generic webhooks). */
-function render(items: Item[], period: string, appUrl: string | null, note: string): string {
-  const link = (i: Item) => (i.url ? `<${i.url}|${i.title}>` : i.title);
-  const why = (i: Item) => (i.matched.length ? `  · Matches: ${i.matched.join(', ')}` : i.via_usage.length ? `  · Heavily used here: ${i.via_usage.join(', ')}` : '');
-  const review = (i: Item) => `${why(i)}${i.review.length ? `  · Review: ${i.review.join(', ')}` : ''}`;
+// --- Rendering ---------------------------------------------------------------------------------
+const STAGE_EMOJI: Record<string, string> = {
+  GA: '🚀', 'Public Preview': '🧪', Beta: '🔬', 'Private Preview': '🔒', Deprecated: '🪦',
+};
+const CHANGE: Record<string, [string, string]> = {
+  breaking_change: ['💥', 'Breaking change'], deprecation: ['⚠️', 'Deprecation'], default_change: ['🔧', 'Default change'],
+  pricing: ['💲', 'Pricing'], new_feature: ['✨', 'New feature'], enhancement: ['⬆️', 'Enhancement'], stage_change: ['🔁', 'Stage change'],
+};
+
+const slackEscape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const mdLink = (i: Item) => (i.url ? `<${i.url}|${slackEscape(i.title)}>` : `*${slackEscape(i.title)}*`);
+
+function whenLabel(i: Item): string {
+  const year = i.event_at?.slice(0, 4);
+  if (!i.expected_when) return i.event_at?.slice(0, 10) ?? '';
+  return /(19|20)\d{2}/.test(i.expected_when) || !year ? i.expected_when : `${i.expected_when} ${year}`;
+}
+
+function meta(i: Item): string {
+  const parts: string[] = [];
+  if (i.product_area) parts.push(i.product_area);
+  if (i.cloud) parts.push(i.cloud.toUpperCase());
+  if (i.matched.length) parts.push(`🏷️ ${i.matched.join(', ')}`);
+  else if (i.via_usage.length) parts.push(`📈 heavily used here: ${i.via_usage.join(', ')}`);
+  if (i.review.length) parts.push(`🔍 review: ${i.review.join(', ')}`);
+  return parts.join('  ·  ');
+}
+
+function recentLine(i: Item): string {
+  if (i.kind === 'stage_move') {
+    const e = STAGE_EMOJI[i.stage_label ?? ''] ?? '➡️';
+    return `${e} ${mdLink(i)} → *${i.stage_label ?? 'new stage'}*`;
+  }
+  const [e, label] = CHANGE[i.change_type ?? ''] ?? ['📣', 'Upcoming change'];
+  return `${e} ${mdLink(i)}  _${label}${i.expected_when ? ` · expected ${whenLabel(i)}` : ''}_`;
+}
+
+function upcomingLine(i: Item): string {
+  const [e] = CHANGE[i.change_type ?? ''] ?? ['🗓️'];
+  return `${e} *${whenLabel(i)}*  ${mdLink(i)}`;
+}
+
+/** Section blocks for a list (each item: its line plus a quieter meta line), split to stay under Slack's limits. */
+function itemBlocks(items: Item[], line: (i: Item) => string): Block[] {
+  const out: Block[] = [];
+  let buf = '';
+  const flush = () => {
+    if (buf) out.push({ type: 'section', text: { type: 'mrkdwn', text: buf.trimEnd() } });
+    buf = '';
+  };
+  for (const i of items) {
+    const m = meta(i);
+    const entry = `${line(i)}${m ? `\n      ${m}` : ''}\n\n`;
+    if (buf.length + entry.length > 2800) flush();
+    buf += entry;
+  }
+  flush();
+  return out;
+}
+
+interface Links { app: string | null; tags: string | null; schedule: string | null }
+
+function linksFor(appUrl: string | null, d: Pick<Dest, 'id' | 'use_my_tags'>): Links {
+  if (!appUrl) return { app: null, tags: null, schedule: null };
+  const schedule = `${appUrl}/digests#${d.id}`;
+  return { app: `${appUrl}/`, tags: d.use_my_tags ? `${appUrl}/?tags=edit` : schedule, schedule };
+}
+
+function buttons(links: Links): Block | null {
+  const b = [
+    links.app && { type: 'button', text: { type: 'plain_text', text: '🧱 Open Brickwatch', emoji: true }, url: links.app, style: 'primary' },
+    links.tags && { type: 'button', text: { type: 'plain_text', text: '🏷️ Edit tags', emoji: true }, url: links.tags },
+    links.schedule && { type: 'button', text: { type: 'plain_text', text: '⏰ Change schedule', emoji: true }, url: links.schedule },
+  ].filter(Boolean);
+  return b.length ? { type: 'actions', elements: b } : null;
+}
+
+function render(items: Item[], d: Dest, period: string, tagNames: string[], links: Links, now: boolean) {
   const recent = items.filter((i) => i.section === 'recent');
   const upcoming = items.filter((i) => i.section === 'upcoming');
-  const lines = [`*Brickwatch digest* · ${period}${note}`];
-  lines.push('', `*Recent changes* (${recent.length})`);
-  if (!recent.length) lines.push('Nothing new matched your tags.');
-  for (const i of recent.slice(0, 25)) {
-    lines.push(i.kind === 'stage_move'
-      ? `• ${link(i)} → *${i.stage_label ?? ''}*${i.product_area ? ` (${i.product_area})` : ''}${review(i)}`
-      : `• New on What’s coming${i.change_type ? ` (${i.change_type.replace(/_/g, ' ')})` : ''}: ${link(i)}${i.expected_when ? ` · When: ${i.expected_when}` : ''}${review(i)}`);
-  }
-  if (recent.length > 25) lines.push(`…and ${recent.length - 25} more.`);
+  const counts = `${recent.length} recent change${recent.length === 1 ? '' : 's'}, ${upcoming.length} coming up`;
+  const tagText = tagNames.length ? tagNames.join(', ') : 'no tags';
+  const blocks: Block[] = [
+    { type: 'header', text: { type: 'plain_text', text: '🧱 Brickwatch digest', emoji: true } },
+    { type: 'context', elements: [{ type: 'mrkdwn', text: `*${slackEscape(d.name)}*  ·  ${period}${now ? ' (sent now)' : ''}  ·  🏷️ ${slackEscape(tagText)}${d.clouds.length ? `  ·  ☁️ ${d.clouds.map((c) => c.toUpperCase()).join(', ')}` : ''}` }] },
+    { type: 'divider' },
+    { type: 'section', text: { type: 'mrkdwn', text: `*🆕 Recent changes* (${recent.length})` } },
+  ];
+  if (recent.length) blocks.push(...itemBlocks(recent.slice(0, 20), recentLine));
+  else blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: '😴 Nothing new matched your tags in this period.' }] });
+  if (recent.length > 20) blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: `…and ${recent.length - 20} more in Brickwatch.` }] });
   if (upcoming.length) {
-    lines.push('', `*Coming up* (next ${UPCOMING_DAYS} days)`);
-    const when = (i: Item) => {
-      const year = i.event_at?.slice(0, 4);
-      if (!i.expected_when) return i.event_at?.slice(0, 10) ?? '';
-      return /(19|20)\d{2}/.test(i.expected_when) || !year ? i.expected_when : `${i.expected_when} (${year})`;
-    };
-    for (const i of upcoming) lines.push(`• *${when(i)}*: ${link(i)}${i.cloud ? ` (${i.cloud})` : ''}${review(i)}`);
+    blocks.push({ type: 'divider' }, { type: 'section', text: { type: 'mrkdwn', text: `*🗓️ Coming up* (next ${UPCOMING_DAYS} days)` } });
+    blocks.push(...itemBlocks(upcoming, upcomingLine));
   }
-  if (appUrl) lines.push('', `<${appUrl}|Open Brickwatch> · <${appUrl}/|Change your tags or schedule>`);
-  return lines.join('\n');
+  blocks.push({ type: 'divider' });
+  const b = buttons(links);
+  if (b) blocks.push(b);
+  blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: '🤖 Stages and tags are AI-classified from public Databricks docs. Check the source before acting.' }] });
+
+  // Plain-text version: the notification preview for Slack, and `text` for generic webhooks.
+  const lines = [`🧱 Brickwatch digest · ${d.name} · ${period}${now ? ' (sent now)' : ''}: ${counts}`];
+  if (recent.length) lines.push('', '🆕 Recent changes', ...recent.slice(0, 25).map((i) => `• ${recentLine(i).replace(/<([^|>]+)\|([^>]+)>/g, '$2 ($1)').replace(/\*/g, '')}`));
+  if (upcoming.length) lines.push('', '🗓️ Coming up', ...upcoming.map((i) => `• ${upcomingLine(i).replace(/<([^|>]+)\|([^>]+)>/g, '$2 ($1)').replace(/\*/g, '')}`));
+  if (links.app) lines.push('', `Open Brickwatch: ${links.app}`);
+  return { blocks: blocks.slice(0, 50), text: lines.join('\n'), summary: `🧱 Brickwatch: ${counts}` };
 }
 
-async function deliver(appkit: Lakebase, schema: string, sub: Sub, trigger: 'scheduled' | 'now', appUrl: string | null) {
-  const since = sinceFor(sub);
-  const items = await digestItems(appkit, sub, since);
+function periodLabel(d: Dest, since: Date): string {
+  if (d.digest_lookback !== 'since_last') return `last ${d.digest_lookback} days`;
+  return `since ${since.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })}`;
+}
+
+async function deliver(appkit: Lakebase, schema: string, d: Dest, trigger: 'scheduled' | 'now', appUrl: string | null) {
+  const since = sinceFor(d);
+  const items = await digestItems(appkit, d, since);
   const recent = items.filter((i) => i.section === 'recent').length;
   const upcoming = items.length - recent;
-  const period = periodLabel(sub, since);
   if (trigger === 'scheduled' && recent === 0) return { sent: false, recent, upcoming }; // nothing new: stay quiet
+  const r = render(items, d, periodLabel(d, since), await tagLabels(appkit, d.tags), linksFor(appUrl, d), trigger === 'now');
   let status = 'sent';
   let detail: string | null = null;
   try {
-    await sendToChannel(sub.channel_type, sub.channel_url, {
-      text: render(items, period, appUrl, trigger === 'now' ? ' (sent now)' : ''),
-      type: 'brickwatch.digest', trigger, since: since.toISOString(), until: new Date().toISOString(),
-      recent: items.filter((i) => i.section === 'recent'), upcoming: items.filter((i) => i.section === 'upcoming'),
-    });
+    await sendToChannel(d.channel_type, d.channel_url, d.channel_type === 'slack'
+      ? { text: r.summary, blocks: r.blocks }
+      : {
+          text: r.text, type: 'brickwatch.digest', destination: d.name, trigger, since: since.toISOString(), until: new Date().toISOString(),
+          recent: items.filter((i) => i.section === 'recent'), upcoming: items.filter((i) => i.section === 'upcoming'),
+        });
   } catch (err) {
     status = 'failed';
     detail = (err as Error).message.slice(0, 500);
   }
   await appkit.lakebase.query(
-    `INSERT INTO ${schema}.digest_deliveries (subscription_id, user_email, trigger, status, recent_count, upcoming_count, since, detail)
+    `INSERT INTO ${schema}.digest_deliveries (destination_id, user_email, trigger, status, recent_count, upcoming_count, since, detail)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-    [sub.id, sub.user_email, trigger, status, recent, upcoming, since, detail],
+    [d.id, d.user_email, trigger, status, recent, upcoming, since, detail],
   );
   if (status === 'failed') throw new Error(detail ?? 'send failed');
   return { sent: true, recent, upcoming };
 }
 
-const SUB_COLUMNS = `id::text, user_email, tags, clouds, include_usage, channel_type, channel_url, digest_lookback, last_digest_at`;
-const asSub = (r: Record<string, unknown>): Sub => ({
-  id: String(r.id), user_email: String(r.user_email), tags: Array.isArray(r.tags) ? r.tags.map(String) : [],
-  clouds: Array.isArray(r.clouds) ? r.clouds.map(String) : [], include_usage: r.include_usage !== false,
+// A destination with its effective tags / clouds / usage switch (its own, or the user's "My tags").
+const destSelect = (schema: string) => `
+  SELECT d.id::text, d.user_email, d.name, d.channel_type, d.channel_url, d.digest_lookback, d.last_digest_at, d.use_my_tags,
+         CASE WHEN d.use_my_tags THEN coalesce(s.tags, '{}') ELSE d.tags END AS tags,
+         CASE WHEN d.use_my_tags THEN coalesce(s.clouds, '{}') ELSE d.clouds END AS clouds,
+         CASE WHEN d.use_my_tags THEN coalesce(s.include_usage, FALSE) ELSE d.include_usage END AS include_usage
+  FROM ${schema}.digest_destinations d
+  LEFT JOIN LATERAL (SELECT tags, clouds, include_usage FROM ${schema}.subscriptions x
+                     WHERE x.user_email = d.user_email ORDER BY created_at LIMIT 1) s ON TRUE`;
+
+const asDest = (r: Record<string, unknown>): Dest => ({
+  id: String(r.id), user_email: String(r.user_email), name: String(r.name), tags: strings(r.tags), clouds: strings(r.clouds),
+  include_usage: r.include_usage === true || r.include_usage === 'true', use_my_tags: r.use_my_tags !== false && r.use_my_tags !== 'false',
   channel_type: r.channel_type === 'webhook' ? 'webhook' : 'slack', channel_url: String(r.channel_url),
   digest_lookback: text(r.digest_lookback) ?? 'since_last', last_digest_at: r.last_digest_at instanceof Date ? r.last_digest_at : null,
 });
 
 /**
- * The most recent scheduled slot for each subscription, in its own time zone: the top of the hour (hourly), today's
+ * The most recent scheduled slot for each destination, in its own time zone: the top of the hour (hourly), today's
  * chosen hour (daily) or this week's chosen day and hour (weekly), stepped back one period if it's still ahead.
  */
 const SLOT_SQL = `
@@ -214,33 +371,33 @@ async function runDueDigests(appkit: Lakebase, schema: string) {
   running = true;
   try {
     const { rows } = await appkit.lakebase.query(
-      `SELECT ${SUB_COLUMNS} FROM ${schema}.subscriptions
-       WHERE enabled AND channel_url IS NOT NULL AND digest_frequency <> 'off' AND cardinality(tags) > 0
-         AND (last_digest_at IS NULL OR last_digest_at < ${SLOT_SQL})`,
+      `SELECT * FROM (${destSelect(schema)}) x
+       WHERE id::uuid IN (SELECT id FROM ${schema}.digest_destinations
+                          WHERE enabled AND digest_frequency <> 'off' AND (last_digest_at IS NULL OR last_digest_at < ${SLOT_SQL}))
+         AND cardinality(tags) > 0`,
     );
     for (const r of rows) {
-      const sub = asSub(r);
+      const d = asDest(r);
       // Claim this slot in one statement (row lock + still-due check), so only one instance sends it.
       const claimed = await appkit.lakebase.query(
-        `WITH old AS (SELECT id, last_digest_at AS prev FROM ${schema}.subscriptions WHERE id = $1::uuid FOR UPDATE)
-         UPDATE ${schema}.subscriptions SET last_digest_at = now()
-         FROM old WHERE subscriptions.id = old.id AND (old.prev IS NULL OR old.prev < ${SLOT_SQL})
+        `WITH old AS (SELECT id, last_digest_at AS prev FROM ${schema}.digest_destinations WHERE id = $1::uuid FOR UPDATE)
+         UPDATE ${schema}.digest_destinations SET last_digest_at = now()
+         FROM old WHERE digest_destinations.id = old.id AND (old.prev IS NULL OR old.prev < ${SLOT_SQL})
          RETURNING old.prev`,
-        [sub.id],
+        [d.id],
       );
       if (!claimed.rows.length) continue;
       const prev = claimed.rows[0].prev;
-      // Never sent before (e.g. a channel saved before schedules existed): start the schedule from now, so the
-      // first digest goes out at the next slot rather than straight away.
+      // Never sent before: start the schedule from now, so the first digest goes out at the next slot.
       if (!(prev instanceof Date)) continue;
-      sub.last_digest_at = prev;
+      d.last_digest_at = prev;
       try {
-        const res = await deliver(appkit, schema, sub, 'scheduled', knownAppUrl);
-        if (res.sent) console.log(`[brickwatch] digest sent to ${sub.user_email}: ${res.recent} recent, ${res.upcoming} upcoming`);
+        const res = await deliver(appkit, schema, d, 'scheduled', knownAppUrl);
+        if (res.sent) console.log(`[brickwatch] digest "${d.name}" sent for ${d.user_email}: ${res.recent} recent, ${res.upcoming} upcoming`);
       } catch (err) {
         // Give the slot back so the next check retries.
-        await appkit.lakebase.query(`UPDATE ${schema}.subscriptions SET last_digest_at = $2 WHERE id = $1::uuid`, [sub.id, sub.last_digest_at]);
-        console.warn(`[brickwatch] digest to ${sub.user_email} failed:`, (err as Error).message);
+        await appkit.lakebase.query(`UPDATE ${schema}.digest_destinations SET last_digest_at = $2 WHERE id = $1::uuid`, [d.id, d.last_digest_at]);
+        console.warn(`[brickwatch] digest "${d.name}" for ${d.user_email} failed:`, (err as Error).message);
       }
     }
   } catch (err) {
@@ -256,20 +413,53 @@ export function startDigestScheduler(appkit: Lakebase, schema: string) {
   console.log(`[brickwatch] digest scheduler on (checks every ${CHECK_EVERY_MS / 60_000} min)`);
 }
 
-const ScheduleBody = z.object({
+// ------------------------------------------------------------------------------------------------
+// Routes
+// ------------------------------------------------------------------------------------------------
+const httpsUrl = z.string().url().refine((u) => {
+  try {
+    const url = new URL(u);
+    // https only, and no localhost / bare IPs (keeps the app from being used to probe internal hosts)
+    return url.protocol === 'https:' && !/^(localhost|\d+\.\d+\.\d+\.\d+|\[.*\])$/i.test(url.hostname);
+  } catch {
+    return false;
+  }
+}, 'Must be an https URL on a public hostname');
+
+const tz = z.string().max(64).refine((v) => {
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: v });
+    return true;
+  } catch {
+    return false;
+  }
+}, 'Unknown time zone');
+
+const DestFields = z.object({
+  name: z.string().trim().min(1).max(60),
+  channel_type: z.enum(['slack', 'webhook']),
+  channel_url: httpsUrl.optional(),
+  enabled: z.boolean().default(true),
   digest_frequency: z.enum(FREQUENCIES),
-  digest_hour: z.number().int().min(0).max(23).default(8),
-  digest_weekday: z.number().int().min(1).max(7).default(1),
-  digest_tz: z.string().max(64).refine((tz) => {
-    try {
-      new Intl.DateTimeFormat('en', { timeZone: tz });
-      return true;
-    } catch {
-      return false;
-    }
-  }, 'Unknown time zone').default('UTC'),
-  digest_lookback: z.enum(LOOKBACKS).default('since_last'),
+  digest_hour: z.number().int().min(0).max(23),
+  digest_weekday: z.number().int().min(1).max(7),
+  digest_tz: tz,
+  digest_lookback: z.enum(LOOKBACKS),
+  use_my_tags: z.boolean(),
+  tags: z.array(z.string().max(60)).max(60),
+  clouds: z.array(z.enum(['aws', 'azure', 'gcp'])).max(3),
+  include_usage: z.boolean(),
 });
+const slackUrlOk = (b: { channel_type: string; channel_url?: string }) => !b.channel_url || b.channel_type !== 'slack' || b.channel_url.startsWith('https://hooks.slack.com/');
+const SLACK_MSG = { message: 'Slack needs an incoming-webhook URL (https://hooks.slack.com/...)', path: ['channel_url'] };
+const CreateBody = DestFields.extend({ channel_url: httpsUrl }).refine(slackUrlOk, SLACK_MSG);
+const UpdateBody = DestFields.refine(slackUrlOk, SLACK_MSG);
+
+const DEST_COLUMNS = (schema: string) => `id::text, name, channel_type, enabled, digest_frequency, digest_hour, digest_weekday, digest_tz,
+  digest_lookback, use_my_tags, tags, clouds, include_usage, last_digest_at, created_at, updated_at,
+  split_part(channel_url, '/', 3) || '/…' || right(channel_url, 4) AS channel_url_masked,
+  (SELECT row_to_json(x) FROM (SELECT sent_at, trigger, status, recent_count, upcoming_count, detail
+     FROM ${schema}.digest_deliveries WHERE destination_id = digest_destinations.id ORDER BY sent_at DESC LIMIT 1) x) AS last_delivery`;
 
 export function setupDigestRoutes(appkit: Lakebase, app: Application, schema: string, requireEmail: (req: Request, res: Response) => string | null) {
   // Remember the app's own URL (for links in scheduled digests).
@@ -278,56 +468,116 @@ export function setupDigestRoutes(appkit: Lakebase, app: Application, schema: st
     if (host && !knownAppUrl) knownAppUrl = `https://${host}`;
     next();
   });
+  const appUrlFor = (req: Request) => {
+    const host = req.header('x-forwarded-host') ?? req.header('host');
+    return host && !host.startsWith('localhost') ? `https://${host}` : knownAppUrl;
+  };
+  const bad = (res: Response, err: z.ZodError) => res.status(400).json({ error: err.issues.map((i) => i.message).join('; ') });
+  const fail = (res: Response, what: string) => (err: unknown) => {
+    console.error(`${what} failed`, err);
+    res.status(500).json({ error: `Could not ${what}` });
+  };
+  const list = async (email: string) =>
+    (await appkit.lakebase.query(`SELECT ${DEST_COLUMNS(schema)} FROM ${schema}.digest_destinations WHERE user_email = $1 ORDER BY created_at`, [email])).rows;
+  const own = async (email: string, id: string) =>
+    (await appkit.lakebase.query(`SELECT * FROM (${destSelect(schema)}) x WHERE id = $1 AND user_email = $2`, [id, email])).rows[0];
+  const idOk = (id: string) => /^[0-9a-f-]{36}$/i.test(id);
 
-  app.put('/api/me/digest/schedule', async (req, res) => {
+  app.get('/api/me/destinations', (req, res) => {
     const email = requireEmail(req, res);
     if (!email) return;
-    const parsed = ScheduleBody.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: parsed.error.issues.map((i) => i.message).join('; ') });
-      return;
-    }
-    const s = parsed.data;
+    list(email).then((rows) => res.json(rows), fail(res, 'load your digests'));
+  });
+
+  app.post('/api/me/destinations', async (req, res) => {
+    const email = requireEmail(req, res);
+    if (!email) return;
+    const parsed = CreateBody.safeParse(req.body);
+    if (!parsed.success) return void bad(res, parsed.error);
+    const b = parsed.data;
     try {
-      // Saving a schedule starts it from now: the first digest goes out at the next slot, not immediately.
+      const { rows: [{ n }] } = await appkit.lakebase.query(`SELECT count(*)::int AS n FROM ${schema}.digest_destinations WHERE user_email = $1`, [email]);
+      if (Number(n) >= MAX_DESTINATIONS) return void res.status(400).json({ error: `You can have up to ${MAX_DESTINATIONS} destinations` });
+      // last_digest_at = now(): the schedule starts from now, so the first digest goes out at the next slot.
       const { rows } = await appkit.lakebase.query(
-        `UPDATE ${schema}.subscriptions SET digest_frequency = $2, digest_hour = $3, digest_weekday = $4, digest_tz = $5,
-                digest_lookback = $6, last_digest_at = coalesce(last_digest_at, now()), updated_at = now()
-         WHERE id = (SELECT id FROM ${schema}.subscriptions WHERE user_email = $1 ORDER BY created_at LIMIT 1) RETURNING id`,
-        [email, s.digest_frequency, s.digest_hour, s.digest_weekday, s.digest_tz, s.digest_lookback],
+        `INSERT INTO ${schema}.digest_destinations (user_email, name, channel_type, channel_url, enabled, digest_frequency, digest_hour,
+           digest_weekday, digest_tz, digest_lookback, use_my_tags, tags, clouds, include_usage, last_digest_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now()) RETURNING id::text`,
+        [email, b.name, b.channel_type, b.channel_url, b.enabled, b.digest_frequency, b.digest_hour, b.digest_weekday, b.digest_tz,
+          b.digest_lookback, b.use_my_tags, b.tags, b.clouds, b.include_usage],
       );
-      if (!rows.length) {
-        res.status(404).json({ error: 'Pick some tags first' });
-        return;
-      }
-      res.json({ ok: true });
+      res.json({ id: rows[0].id, destinations: await list(email) });
     } catch (err) {
-      console.error('save digest schedule failed', err);
-      res.status(500).json({ error: 'Could not save the schedule' });
+      fail(res, 'add the destination')(err);
     }
   });
 
-  app.post('/api/me/digest/send-now', async (req, res) => {
+  app.put('/api/me/destinations/:id', async (req, res) => {
+    const email = requireEmail(req, res);
+    if (!email) return;
+    if (!idOk(req.params.id)) return void res.status(404).json({ error: 'Destination not found' });
+    const parsed = UpdateBody.safeParse(req.body);
+    if (!parsed.success) return void bad(res, parsed.error);
+    const b = parsed.data;
+    try {
+      const { rows } = await appkit.lakebase.query(
+        `UPDATE ${schema}.digest_destinations SET name = $3, channel_type = $4, channel_url = coalesce($5, channel_url), enabled = $6,
+           digest_frequency = $7, digest_hour = $8, digest_weekday = $9, digest_tz = $10, digest_lookback = $11, use_my_tags = $12,
+           tags = $13, clouds = $14, include_usage = $15, last_digest_at = coalesce(last_digest_at, now()), updated_at = now()
+         WHERE id = $1::uuid AND user_email = $2 RETURNING id`,
+        [req.params.id, email, b.name, b.channel_type, b.channel_url ?? null, b.enabled, b.digest_frequency, b.digest_hour, b.digest_weekday,
+          b.digest_tz, b.digest_lookback, b.use_my_tags, b.tags, b.clouds, b.include_usage],
+      );
+      if (!rows.length) return void res.status(404).json({ error: 'Destination not found' });
+      res.json({ destinations: await list(email) });
+    } catch (err) {
+      fail(res, 'save the destination')(err);
+    }
+  });
+
+  app.delete('/api/me/destinations/:id', async (req, res) => {
+    const email = requireEmail(req, res);
+    if (!email) return;
+    if (!idOk(req.params.id)) return void res.status(404).json({ error: 'Destination not found' });
+    try {
+      await appkit.lakebase.query(`DELETE FROM ${schema}.digest_destinations WHERE id = $1::uuid AND user_email = $2`, [req.params.id, email]);
+      res.json({ destinations: await list(email) });
+    } catch (err) {
+      fail(res, 'remove the destination')(err);
+    }
+  });
+
+  app.post('/api/me/destinations/:id/test', async (req, res) => {
     const email = requireEmail(req, res);
     if (!email) return;
     try {
-      const { rows } = await appkit.lakebase.query(
-        `SELECT ${SUB_COLUMNS} FROM ${schema}.subscriptions WHERE user_email = $1 AND channel_url IS NOT NULL ORDER BY created_at LIMIT 1`,
-        [email],
-      );
-      if (!rows.length) {
-        res.status(404).json({ error: 'No digest channel set' });
-        return;
-      }
-      const sub = asSub(rows[0]);
-      if (!sub.tags.length) {
-        res.status(400).json({ error: 'Pick some tags first: the digest only covers the tags you follow' });
-        return;
-      }
-      const host = req.header('x-forwarded-host') ?? req.header('host');
-      const appUrl = host && !host.startsWith('localhost') ? `https://${host}` : knownAppUrl;
-      const r = await deliver(appkit, schema, sub, 'now', appUrl);
-      res.json({ ok: true, recent: r.recent, upcoming: r.upcoming });
+      const row = idOk(req.params.id) ? await own(email, req.params.id) : undefined;
+      if (!row) return void res.status(404).json({ error: 'Destination not found' });
+      const d = asDest(row);
+      const links = linksFor(appUrlFor(req), d);
+      const intro = `👋 *Brickwatch is connected!* Digests for *${slackEscape(d.name)}* will arrive here, with new stage moves 🚀 and what's coming up 🗓️ for your tags.`;
+      const b = buttons(links);
+      await sendToChannel(d.channel_type, d.channel_url, {
+        text: `✅ Brickwatch test: digests for "${d.name}" will arrive here.`,
+        blocks: [{ type: 'section', text: { type: 'mrkdwn', text: intro } }, ...(b ? [b] : [])],
+        type: 'brickwatch.test', destination: d.name,
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(502).json({ error: `Test failed: ${(err as Error).message}` });
+    }
+  });
+
+  app.post('/api/me/destinations/:id/send-now', async (req, res) => {
+    const email = requireEmail(req, res);
+    if (!email) return;
+    try {
+      const row = idOk(req.params.id) ? await own(email, req.params.id) : undefined;
+      if (!row) return void res.status(404).json({ error: 'Destination not found' });
+      const d = asDest(row);
+      if (!d.tags.length) return void res.status(400).json({ error: d.use_my_tags ? 'Pick some tags first (My tags)' : 'Pick some tags for this destination first' });
+      const r = await deliver(appkit, schema, d, 'now', appUrlFor(req));
+      res.json({ ok: true, recent: r.recent, upcoming: r.upcoming, destinations: await list(email) });
     } catch (err) {
       res.status(502).json({ error: `Send failed: ${(err as Error).message}` });
     }
