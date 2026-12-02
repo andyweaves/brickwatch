@@ -30,14 +30,15 @@ interface BrickwatchAppKit {
 
 const NS = process.env.BRICKWATCH_NS ?? 'main.brickwatch';
 const LB_SCHEMA = (process.env.BRICKWATCH_LAKEBASE_SCHEMA ?? 'brickwatch').replace(/[^a-z0-9_]/gi, '');
-const DEV_EMAIL = process.env.BRICKWATCH_DEV_EMAIL; // local development only (no forwarded headers)
+// Local development only: act as this user (AppKit's dev server otherwise forwards your own CLI identity).
+const DEV_EMAIL = process.env.NODE_ENV === 'development' ? process.env.BRICKWATCH_DEV_EMAIL : undefined;
 
 
 // ------------------------------------------------------------------------------------------------
 // Identity
 // ------------------------------------------------------------------------------------------------
 function callerEmail(req: Request): string | null {
-  return req.header('x-forwarded-email') ?? DEV_EMAIL ?? null;
+  return DEV_EMAIL ?? req.header('x-forwarded-email') ?? null;
 }
 
 function requireEmail(req: Request, res: Response): string | null {

@@ -1,0 +1,15 @@
+{
+  "name": "brickwatch-docs-capture",
+  "private": true,
+  "description": "Scripted README screenshots and GIFs (see README.md in this folder).",
+  "type": "module",
+  "scripts": {
+    "capture": "tsx capture.ts",
+    "slack-mock": "tsx slack-mock.ts"
+  },
+  "devDependencies": {
+    "playwright-core": "1.57.0",
+    "pg": "8.16.3",
+    "tsx": "4.20.6"
+  }
+}

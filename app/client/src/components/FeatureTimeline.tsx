@@ -44,7 +44,7 @@ function Dot({ p, left, expected }: { p: Point; left: number; expected?: boolean
     <span className="group absolute top-1/2 -translate-x-1/2 -translate-y-1/2" style={{ left: `${left}%` }}>
       <span className={`block size-3.5 rounded-full ${cls}`} />
       <span className="pointer-events-none absolute left-1/2 top-4 -translate-x-1/2 whitespace-nowrap text-[10px] font-medium text-muted-foreground">
-        {SHORT[stage] ?? (expected ? 'next' : '')}
+        {SHORT[stage] ?? (expected ? 'Change' : '')}
       </span>
     </span>
   );

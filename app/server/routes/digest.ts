@@ -408,6 +408,11 @@ async function runDueDigests(appkit: Lakebase, schema: string) {
 }
 
 export function startDigestScheduler(appkit: Lakebase, schema: string) {
+  // Local development / screen captures: never send real users' digests from a laptop.
+  if (process.env.BRICKWATCH_DIGEST_SCHEDULER === 'off') {
+    console.log('[brickwatch] digest scheduler off (BRICKWATCH_DIGEST_SCHEDULER=off)');
+    return;
+  }
   setTimeout(() => void runDueDigests(appkit, schema), 60_000);
   setInterval(() => void runDueDigests(appkit, schema), CHECK_EVERY_MS);
   console.log(`[brickwatch] digest scheduler on (checks every ${CHECK_EVERY_MS / 60_000} min)`);
@@ -583,3 +588,7 @@ export function setupDigestRoutes(appkit: Lakebase, app: Application, schema: st
     }
   });
 }
+
+// For docs/capture/slack-mock.ts (README image of a digest, rendered with the real code).
+export { digestItems, render as renderDigest, linksFor };
+export type { Dest };

@@ -8,40 +8,83 @@ deploy into your own workspace.
 > or warranty. It reads public Databricks docs and your own account's system tables. Review the code and the
 > permissions below before deploying.
 
+<p align="center"><img src="docs/images/hero.png" alt="Brickwatch What's new feed, filtered to the user's tags" width="900"></p>
+
 ## What it does
 
-- **What's new:** one feed of stage moves (e.g. *Feature X: Public Preview → GA*) and upcoming changes from
-  the What's coming pages, with the expected timing where stated. Filter by the tags you follow
-  (products such as Genie or Unity Catalog, topics such as Generative AI, and review tags such as
-  *External connectivity*, *Stores prompts or content* or *Partner-powered AI*) and by cloud. Cards or a
-  timeline view, plus each feature's full stage history and sources.
-- **Previews & activity:** from the audit log, across every workspace in the account: who switched which
-  workspace preview or account setting on or off, and when; what's currently on where; and Terms of Service
-  acceptances and legal opt-ins (e.g. partner-powered AI features).
-- **Ask:** a Genie agent over the same data, e.g. *"Which previews have been enabled in my workspaces
-  recently and by whom?"* or *"Has anyone accepted any change to ToS recently?"*.
-- **Digests (optional):** each user can send their tags' recent changes and what's coming up to one or more
-  Slack channels or webhooks, hourly, daily or weekly in their own time zone. Each destination follows the
-  user's tags or has its own (e.g. a team channel for security review tags).
-- **Usage hints:** product tags show each product's share of DBUs (this workspace or the whole account), from
-  `system.billing.usage`.
+| | |
+|---|---|
+| ✨ **What's new** | One feed of stage moves (e.g. *Feature X: Public Preview → GA*) and upcoming changes from the What's coming pages, with the expected timing where stated. Filter by the tags you follow and by cloud; cards or a timeline, plus each feature's full stage history and sources. |
+| 🏷️ **Tags** | Products (Genie, Unity Catalog…), topics (Generative AI, network security…) and **review tags** that flag things worth a look before enabling: *External connectivity*, *Stores prompts & responses*, *Partner-powered AI*, *Breaking change*… Product tags show each product's share of your DBUs. |
+| 🔎 **Previews & activity** | From the audit log, across every workspace in the account: who switched which preview or account setting on or off and when, what's on where, and Terms of Service acceptances and legal opt-ins. |
+| 🔔 **Digests** | Recent changes and what's coming up for your tags, sent to one or more Slack channels or webhooks, hourly, daily or weekly in your time zone. Each destination follows your tags or has its own. |
+| 💬 **Ask Genie** | A Genie agent over the same data: *"Which previews have been enabled in my workspaces recently and by whom?"*, *"Has anyone accepted any change to ToS recently?"* |
+
+## Tour
+
+<sub>Recorded with [`docs/capture`](docs/capture) against a demo user. People, workspace names and IDs are fake.</sub>
+
+### Follow the tags you care about
+
+Pick products, topics, review tags and clouds; What's new filters to them straight away. Open the tag sheet from any page with `?tags=edit`.
+
+<img src="docs/images/tags.gif" alt="Picking tags in the My tags sheet, then the feed filtering to them" width="900">
+
+### See a feature's journey
+
+The timeline shows every stage each feature reached (solid) and expected moves from What's coming (dashed). Click a feature for its stage history and every source Brickwatch linked to it.
+
+<img src="docs/images/timeline.gif" alt="Switching to the timeline view and opening a feature's stage history" width="900">
+
+### Who switched what on, where
+
+Recent preview changes across all workspaces, what's currently on where, and terms and consents, over 30 days, 90 days or 6 months.
+
+<img src="docs/images/activity.gif" alt="Previews & activity: changing the period, recent changes, what's on where, terms and consents" width="900">
+
+### Get a digest in Slack
+
+Add as many destinations as you like on the **Digests** tab, each with its own schedule and (optionally) its own tags. Changes are saved when you click Save.
+
+<img src="docs/images/digests.gif" alt="Adding a Slack digest destination with a daily schedule and custom tags" width="900">
+
+<details>
+<summary><b>What a digest looks like</b></summary>
+<br>
+<img src="docs/images/slack-digest.png" alt="A Brickwatch digest in Slack: recent stage moves and upcoming changes with emojis, match reasons and buttons" width="640">
+
+Each item says why it's there (🏷️ your tags, 📈 heavily used here, 🔍 review tags). The buttons open Brickwatch, your tags, or this destination's schedule.
+</details>
+
+### Ask Genie
+
+Ask in plain English. Genie knows your tags, so questions about "me" are personalised, and every answer shows the SQL it ran.
+
+<img src="docs/images/ask.gif" alt="Asking Genie which latest previews might interest me, with the answer and generated SQL" width="900">
 
 ## How it works
 
-```
-docs.databricks.com / learn.microsoft.com   release-note RSS feeds + What's coming pages (AWS, Azure, GCP)
-databricks.com/blog                         announcements
-Workspace Settings v2 (+ Previews page API) this workspace's previews
-system.access.audit / system.billing.usage  preview toggles, ToS acceptances, usage
-                │
-                ▼
-  Lakeflow Job "brickwatch-refresh" (daily, serverless notebooks in src/)
-    ingest → LLM tagging (ai_query, config/taxonomy.yml) → link entries into features
-    → stage history → app_* views in Unity Catalog → copy page data to Lakebase
-                │
-                ▼
-  Databricks App (app/, AppKit + React)
-    pages read Lakebase · Ask uses the Genie agent (SQL warehouse) · per-user tags and digests in Lakebase
+```mermaid
+flowchart LR
+  subgraph sources [Sources]
+    docs["Release notes & What's coming<br/>(AWS, Azure, GCP)"]
+    blog[databricks.com/blog]
+    prev["Workspace previews<br/>(Settings v2)"]
+    sys["System tables<br/>audit · billing · workspaces"]
+  end
+  subgraph job ["Lakeflow job · daily"]
+    ingest[Ingest] --> tag["LLM tagging<br/>(ai_query + taxonomy.yml)"] --> link["Link into features<br/>+ stage history"]
+  end
+  uc[("Unity Catalog<br/>app_* views")]
+  lb[("Lakebase<br/>page data · tags · digests")]
+  app["Databricks App<br/>(AppKit + React)"]
+  genie[Genie agent]
+  slack["Slack / webhooks"]
+  docs & blog & prev & sys --> ingest
+  link --> uc --> lb
+  lb --> app
+  uc --> genie --> app
+  app -- digests --> slack
 ```
 
 | Path | What |
@@ -145,6 +188,7 @@ Brickwatch schema. The app creates and owns its own Postgres schema (`brickwatch
 
 ## Development
 
+- README images: `docs/capture` records them from a local run with fake people and workspaces (see its README).
 - App: see `app/README.md`. `cd app && npm install && npm run dev` runs it locally against your workspace
   (copy `app/.env.example` to `app/.env`). Deploy the app once before running it locally, so its service
   principal creates and owns the app's Lakebase schema.
