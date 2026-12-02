@@ -39,6 +39,10 @@ resources:
           default: ${var.lakebase_pg_database}
         - name: lakebase_data_schema
           default: ${var.lakebase_data_schema}
+        - name: account_host
+          default: ${var.account_host}
+        - name: account_secret_scope
+          default: ${resources.secret_scopes.brickwatch_account.name}
         - name: enrich_limit
           default: "6000"   # max distinct texts classified per run
 
@@ -73,6 +77,11 @@ resources:
           notebook_task:
             notebook_path: ../src/04_ingest_blog.py
 
+        - task_key: account_settings   # optional: skips cleanly without the account service principal secret
+          depends_on: [{ task_key: setup }]
+          notebook_task:
+            notebook_path: ../src/10_account_settings.py
+
         - task_key: preview_audit
           depends_on: [{ task_key: ingest_previews }]
           run_if: ALL_DONE   # still useful if the previews snapshot was skipped (uses earlier snapshots)
@@ -105,6 +114,7 @@ resources:
           depends_on:
             - task_key: link_features
             - task_key: preview_audit
+            - task_key: account_settings
             - task_key: usage_interest
           run_if: ALL_DONE
           notebook_task:

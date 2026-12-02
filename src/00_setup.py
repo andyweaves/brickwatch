@@ -281,6 +281,35 @@ spark.sql(f"DROP TABLE IF EXISTS {tbl('notification_deliveries')}")
 # COMMAND ----------
 
 # MAGIC %md
+# MAGIC ## Account settings metadata
+# MAGIC Written by `10_account_settings` from the public account Settings v2 API (needs an account service principal;
+# MAGIC optional). Gives account-level settings and previews a display name, description, stage and docs link, plus
+# MAGIC LLM review tags, so account activity reads like workspace previews. One row per setting, upserted each run.
+
+# COMMAND ----------
+
+spark.sql(f"""
+CREATE TABLE IF NOT EXISTS {tbl('account_settings_metadata')} (
+  setting_name    STRING    NOT NULL,
+  display_name    STRING,
+  description     STRING,
+  docs_link       STRING,
+  phase           STRING    COMMENT 'PRIVATE_PREVIEW | BETA | PUBLIC_PREVIEW | GA (NULL = not a preview)',
+  setting_type    STRING    COMMENT 'Settings v2 type JSON, e.g. boolean_val',
+  content_hash    STRING    COMMENT 'sha256 of name + display name + description; re-tagged when it changes',
+  tags            ARRAY<STRING> COMMENT 'Taxonomy tags from the LLM (products, topics, review tags)',
+  concern_tags    ARRAY<STRING> COMMENT 'Review tags among tags',
+  tagged_hash     STRING    COMMENT 'content_hash the tags were computed for',
+  tag_error       STRING,
+  first_seen_at   TIMESTAMP,
+  last_seen_at    TIMESTAMP COMMENT 'Last run the setting was listed'
+)
+COMMENT 'Account-level settings and previews (Settings v2 metadata) with review tags'
+""")
+
+# COMMAND ----------
+
+# MAGIC %md
 # MAGIC ## Run log
 # MAGIC One row per source per run, so the app can show freshness and failures (e.g. preview API unavailable).
 

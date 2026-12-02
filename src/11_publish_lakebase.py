@@ -115,14 +115,14 @@ TABLES = {
         "indexes": [],
     },
     "preview_activity": {
-        "sql": f"""SELECT event_time, scope, workspace_id, workspace_name, setting_name, preview_name, stage_label, enabled,
-                          action, via, actor, actor_name, concern_tags, docs_link
+        "sql": f"""SELECT event_time, scope, workspace_id, workspace_name, setting_name, preview_name, stage_label, is_preview,
+                          description, enabled, action, via, actor, actor_name, concern_tags, docs_link
                    FROM {V('app_preview_activity')}""",
         "indexes": ["(event_time DESC)", "(scope)"],
     },
     "preview_state": {
-        "sql": f"""SELECT scope, workspace_id, workspace_name, setting_name, preview_name, stage_label, enabled, changed_at, changed_by,
-                          concern_tags, docs_link
+        "sql": f"""SELECT scope, workspace_id, workspace_name, setting_name, preview_name, stage_label, is_preview, description,
+                          enabled, changed_at, changed_by, concern_tags, docs_link
                    FROM {V('app_preview_state')}""",
         "indexes": [],
     },

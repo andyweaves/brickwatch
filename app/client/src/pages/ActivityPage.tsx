@@ -50,6 +50,28 @@ type Days = '30' | '90' | '180';
 const PERIOD_LABEL: Record<Days, string> = { '30': 'last 30 days', '90': 'last 90 days', '180': 'last 6 months' };
 
 /** Pill-shaped segmented control (navy when selected). */
+/** An account-level setting: friendly name (with docs link), stage or "Account setting", review tags, and the raw key. */
+function AccountName({ r }: { r: Row }) {
+  const name = str(r.preview_name) || str(r.setting_name);
+  const key = str(r.setting_name);
+  const isPreview = r.is_preview === true || r.is_preview === 'true';
+  return (
+    <div className="space-y-0.5" title={r.description ? str(r.description) : undefined}>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {r.docs_link ? (
+          <a href={str(r.docs_link)} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}
+            className="font-medium text-link hover:underline inline-flex items-center gap-1">{name} <ExternalLink className="size-3 shrink-0" /></a>
+        ) : <span className="font-medium">{name}</span>}
+        {isPreview && r.stage_label && r.stage_label !== 'Unstated'
+          ? <StageBadge label={r.stage_label} />
+          : <Badge variant="outline" className="font-normal text-muted-foreground">Account setting</Badge>}
+        <TagBadges concern={r.concern_tags} max={2} />
+      </div>
+      {key && key !== name && <div className="font-mono text-[11px] text-muted-foreground break-all">{key}</div>}
+    </div>
+  );
+}
+
 function Segmented<T extends string>({ value, options, onChange, label }: { value: T; options: readonly (readonly [T, string])[]; onChange: (v: T) => void; label: string }) {
   return (
     <div role="radiogroup" aria-label={label} className="inline-flex rounded-full border border-input bg-card p-0.5">
@@ -80,7 +102,7 @@ function RecentChanges({ days }: { days: Days }) {
           <Input value={search} onChange={(e) => setSearch(e.target.value)} onBlur={() => setQuery(search.trim())} placeholder="Preview, workspace or person" aria-label="Search changes" className="rounded-full pl-9" />
         </form>
       </div>
-      {scope === 'account' && <p className="text-xs text-muted-foreground">Changes made in the account console. The audit log only gives each setting’s internal key, not a display name or stage, and doesn’t say which are previews, so every on/off account setting is listed.</p>}
+      {scope === 'account' && <p className="text-xs text-muted-foreground">Changes made in the account console. Names, stages and review tags come from the account Settings API when Brickwatch has an account service principal; otherwise only the internal setting key is known.</p>}
       {error && <QueryError error={error} />}
       {loading && <Skeleton className="h-64 rounded-xl" />}
       {data && data.length === 0 && (
@@ -108,14 +130,7 @@ function RecentChanges({ days }: { days: Days }) {
                     </TableCell>
                   )}
                   <TableCell className="whitespace-normal min-w-64">
-                    {scope === 'account' ? (
-                      <div className="space-y-0.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-mono text-[13px] break-all">{str(r.setting_name)}</span>
-                          <Badge variant="outline" className="font-normal text-muted-foreground">Account setting</Badge>
-                        </div>
-                      </div>
-                    ) : (
+                    {scope === 'account' ? <AccountName r={r} /> : (
                       <div className="flex flex-wrap items-center gap-1.5">
                         {r.docs_link ? (
                           <a href={str(r.docs_link)} target="_blank" rel="noreferrer" className="font-medium text-link hover:underline inline-flex items-center gap-1">
@@ -165,7 +180,7 @@ function WhatsOnWhere() {
       <p className="text-xs text-muted-foreground">
         {scope === 'workspace'
           ? 'Previews someone switched on and haven’t switched off, per the audit log. Previews drop off once they’re GA or no longer listed on the Previews page. Previews that are on by default without anyone switching them aren’t logged, so they don’t appear here.'
-          : 'Account-level settings currently switched on in the account console, per the audit log (internal setting keys; not all are previews).'}
+          : 'Account-level previews and settings currently switched on in the account console, per the audit log.'}
       </p>
       {error && <QueryError error={error} />}
       {loading && <Skeleton className="h-64 rounded-xl" />}
@@ -180,15 +195,15 @@ function WhatsOnWhere() {
               <button type="button" className="w-full text-left" onClick={() => setExpanded(isOpen ? null : key)} aria-expanded={isOpen}>
                 <div className="flex items-start gap-2">
                   <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className={scope === 'account' ? 'font-mono text-[13px] font-medium break-all' : 'font-semibold'}>{key}</span>
+                    {scope === 'account' ? <AccountName r={r} /> : <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold">{key}</span>
                       {r.stage_label && r.stage_label !== 'Unstated' ? <StageBadge label={r.stage_label} /> : null}
                       {r.docs_link ? (
                         <a href={str(r.docs_link)} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="inline-flex items-center gap-0.5 text-xs text-link hover:underline">
                           Docs <ExternalLink className="size-3" />
                         </a>
                       ) : null}
-                    </div>
+                    </div>}
                     <div className="text-xs text-muted-foreground">last switched on {fmtAgo(r.last_changed_at)}</div>
                   </div>
                   {scope === 'workspace' && <div className="text-right"><div className="text-2xl font-semibold tabular-nums leading-none">{str(r.workspaces)}</div><div className="eyebrow">workspaces</div></div>}

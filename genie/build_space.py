@@ -111,7 +111,10 @@ SOURCES = {
         "actor": {"description": ["Email of the user or service principal who made the change."], "synonyms": ["who", "by whom", "user", "admin"]},
         "actor_name": {"description": ["Display name of who made the change."]},
         "stage_label": {**CATEGORICAL, "description": ["Preview stage, if known."]},
-        "setting_name": {"description": ["Internal setting key."]},
+        "setting_name": {"description": ["Internal setting key, e.g. enable_typesafe_ai_models."]},
+        "is_preview": {"description": ["TRUE for previews (workspace previews, and account settings with a preview stage); FALSE for plain account settings."]},
+        "description": {"description": ["What an account setting does (account scope only, from the account Settings API)."]},
+        "concern_tags": {"description": ["Review tags, e.g. third-party-model, partner-powered-ai, external-connectivity. Labels are in app_tags."]},
     },
     "app_preview_state": {
         "preview_name": {**CATEGORICAL, "description": ["Preview or account setting."]},
@@ -120,6 +123,7 @@ SOURCES = {
         "changed_at": {"description": ["When it was last switched."]},
         "changed_by": {"description": ["Who last switched it (email)."], "synonyms": ["who"]},
         "scope": {**CATEGORICAL, "description": ["workspace or account."]},
+        "is_preview": {"description": ["TRUE for previews; FALSE for plain account settings."]},
     },
     "app_terms_events": {
         "event_time": {"description": ["When it happened."], "synonyms": ["when", "date"]},

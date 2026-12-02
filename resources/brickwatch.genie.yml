@@ -272,6 +272,18 @@ resources:
                     ]
                   },
                   {
+                    "column_name": "concern_tags",
+                    "description": [
+                      "Review tags, e.g. third-party-model, partner-powered-ai, external-connectivity. Labels are in app_tags."
+                    ]
+                  },
+                  {
+                    "column_name": "description",
+                    "description": [
+                      "What an account setting does (account scope only, from the account Settings API)."
+                    ]
+                  },
+                  {
                     "column_name": "enabled",
                     "description": [
                       "TRUE = switched on, FALSE = switched off."
@@ -289,6 +301,12 @@ resources:
                     "synonyms": [
                       "when",
                       "date"
+                    ]
+                  },
+                  {
+                    "column_name": "is_preview",
+                    "description": [
+                      "TRUE for previews (workspace previews, and account settings with a preview stage); FALSE for plain account settings."
                     ]
                   },
                   {
@@ -315,7 +333,7 @@ resources:
                   {
                     "column_name": "setting_name",
                     "description": [
-                      "Internal setting key."
+                      "Internal setting key, e.g. enable_typesafe_ai_models."
                     ]
                   },
                   {
@@ -380,6 +398,12 @@ resources:
                     "synonyms": [
                       "on",
                       "currently enabled"
+                    ]
+                  },
+                  {
+                    "column_name": "is_preview",
+                    "description": [
+                      "TRUE for previews; FALSE for plain account settings."
                     ]
                   },
                   {

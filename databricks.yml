@@ -53,6 +53,12 @@ variables:
   embedding_endpoint:
     description: Embedding endpoint used to link entries that describe the same feature.
     default: databricks-gte-large-en
+  account_host:
+    description: Account console host, for the optional account settings step (accounts.azuredatabricks.net on Azure, accounts.gcp.databricks.com on GCP).
+    default: https://accounts.cloud.databricks.com
+  account_secret_scope:
+    description: Secret scope holding the account service principal's OAuth credentials (account_client_id, account_client_secret).
+    default: brickwatch
   warehouse_id:
     description: SQL warehouse used by the app and Genie agent.
     lookup:

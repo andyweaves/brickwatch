@@ -9,8 +9,8 @@ import { DigestsPage } from './pages/DigestsPage';
 const NAV = [
   { to: '/', label: 'What’s new', icon: Sparkles, end: true },
   { to: '/activity', label: 'Previews & activity', icon: Activity },
-  { to: '/digests', label: 'Digests', icon: BellRing },
   { to: '/ask', label: 'Ask Genie', icon: MessageSquareText },
+  { to: '/digests', label: 'Digests', icon: BellRing },
 ];
 
 /** Segmented, pill-shaped tab bar (navy when selected). */

@@ -135,7 +135,7 @@ interface Dest {
 export const ACTIVITY_KINDS = ['workspace', 'account', 'terms'] as const;
 
 interface Change { // one preview / setting switched on or off, grouped over the period
-  scope: 'workspace' | 'account'; name: string; stage_label: string | null; enabled: boolean; docs_link: string | null;
+  scope: 'workspace' | 'account'; name: string; stage_label: string | null; enabled: boolean; docs_link: string | null; is_preview: boolean;
   places: string[]; who: string[]; last_at: string | null; review: string[];
 }
 interface TermsEvent { kind_label: string; action: string; place: string | null; who: string | null; at: string | null }
@@ -217,8 +217,8 @@ async function activityItems(appkit: Lakebase, kinds: string[], since: Date): Pr
   if (!kinds.length) return empty;
   const changes = scopes.length ? (await appkit.lakebase.query(
     `WITH g AS (
-       SELECT scope, CASE WHEN scope = 'account' THEN setting_name ELSE coalesce(preview_name, setting_name) END AS name,
-              stage_label, enabled, max(docs_link) AS docs_link, concern_tags,
+       SELECT scope, coalesce(preview_name, setting_name) AS name,
+              stage_label, enabled, max(docs_link) AS docs_link, concern_tags, bool_or(coalesce(is_preview, TRUE)) AS is_preview,
               array_agg(DISTINCT workspace_name) FILTER (WHERE workspace_name IS NOT NULL) AS places,
               array_agg(DISTINCT coalesce(actor_name, actor)) FILTER (WHERE actor IS NOT NULL) AS who,
               max(event_time) AS last_at
@@ -238,7 +238,7 @@ async function activityItems(appkit: Lakebase, kinds: string[], since: Date): Pr
   return {
     changes: changes.map((r) => ({
       scope: r.scope === 'account' ? 'account' : 'workspace', name: text(r.name) ?? 'Unknown', stage_label: text(r.stage_label),
-      enabled: r.enabled === true || r.enabled === 'true', docs_link: text(r.docs_link), places: strings(r.places),
+      enabled: r.enabled === true || r.enabled === 'true', docs_link: text(r.docs_link), is_preview: r.is_preview !== false && r.is_preview !== 'false', places: strings(r.places),
       who: strings(r.who).map((w) => person(w) ?? w), last_at: iso(r.last_at), review: strings(r.review),
     })),
     terms: terms.map((r) => ({
@@ -315,10 +315,9 @@ const few = (xs: string[], n = 3) => (xs.length > n ? `${xs.slice(0, n).join(', 
 function changeLine(c: Change): string {
   const e = c.enabled ? '🟢' : '⚪';
   const verb = c.enabled ? 'switched on' : 'switched off';
-  const name = c.scope === 'account'
-    ? `Account setting \`${slackEscape(c.name)}\``
-    : c.docs_link ? `<${c.docs_link}|${slackEscape(c.name)}>` : `*${slackEscape(c.name)}*`;
-  const stage = c.stage_label && c.stage_label !== 'Unstated' ? ` (${c.stage_label})` : '';
+  const label = c.docs_link ? `<${c.docs_link}|${slackEscape(c.name)}>` : `*${slackEscape(c.name)}*`;
+  const name = c.scope === 'account' ? `${c.is_preview ? 'Account preview' : 'Account setting'} ${label}` : label;
+  const stage = c.is_preview && c.stage_label && c.stage_label !== 'Unstated' ? ` (${c.stage_label})` : '';
   const where = c.scope === 'workspace' && c.places.length ? ` in ${slackEscape(few(c.places))}` : '';
   const parts = [c.who.length ? `by ${slackEscape(few(c.who, 2))}` : '', day(c.last_at), c.review.length ? `🔍 ${c.review.join(', ')}` : ''].filter(Boolean);
   return `${e} ${name}${stage} ${verb}${where}\n      ${parts.join('  ·  ')}`;
