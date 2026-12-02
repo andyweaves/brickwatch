@@ -22,7 +22,7 @@ interface Destination {
   id: string; name: string; channel_type: 'slack' | 'webhook'; channel_url_masked: string; enabled: boolean;
   digest_frequency: Freq; digest_hour: number; digest_weekday: number; digest_tz: string; digest_lookback: Lookback;
   use_my_tags: boolean; tags: string[]; clouds: string[]; include_usage: boolean;
-  include_upcoming: boolean; include_buttons: boolean; activity: ActivityKind[];
+  include_upcoming: boolean; upcoming_days: number; include_buttons: boolean; activity: ActivityKind[];
   updated_at: string; last_delivery: Delivery | null;
 }
 interface Draft extends Omit<Destination, 'id' | 'channel_url_masked' | 'updated_at' | 'last_delivery'> { channel_url: string }
@@ -42,7 +42,7 @@ const browserTz = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC
 const normalise = (d: Destination): Destination => ({
   ...d, tags: asArray(d.tags), clouds: asArray(d.clouds),
   enabled: String(d.enabled) === 'true', use_my_tags: String(d.use_my_tags) === 'true', include_usage: String(d.include_usage) === 'true',
-  include_upcoming: String(d.include_upcoming) !== 'false', include_buttons: String(d.include_buttons) !== 'false',
+  include_upcoming: String(d.include_upcoming) !== 'false', upcoming_days: Number(d.upcoming_days) || 90, include_buttons: String(d.include_buttons) !== 'false',
   activity: asArray(d.activity) as ActivityKind[],
   digest_hour: Number(d.digest_hour), digest_weekday: Number(d.digest_weekday),
 });
@@ -51,10 +51,10 @@ const toDraft = (d: Destination | null, n: number): Draft => d
   ? { name: d.name, channel_type: d.channel_type, channel_url: '', enabled: d.enabled, digest_frequency: d.digest_frequency, digest_hour: d.digest_hour,
       digest_weekday: d.digest_weekday, digest_tz: d.digest_tz, digest_lookback: d.digest_lookback, use_my_tags: d.use_my_tags,
       tags: d.tags, clouds: d.clouds, include_usage: d.include_usage,
-      include_upcoming: d.include_upcoming, include_buttons: d.include_buttons, activity: d.activity }
+      include_upcoming: d.include_upcoming, upcoming_days: d.upcoming_days, include_buttons: d.include_buttons, activity: d.activity }
   : { name: n ? `Digest ${n + 1}` : 'My digest', channel_type: 'slack', channel_url: '', enabled: true, digest_frequency: 'weekly', digest_hour: 8,
       digest_weekday: 1, digest_tz: browserTz(), digest_lookback: 'since_last', use_my_tags: true, tags: [], clouds: [], include_usage: false,
-      include_upcoming: true, include_buttons: true, activity: [] };
+      include_upcoming: true, upcoming_days: 90, include_buttons: true, activity: [] };
 
 function scheduleSummary(d: Draft): string {
   if (!d.enabled) return 'Paused: nothing is sent on a schedule.';
@@ -203,7 +203,12 @@ function DestinationCard({ dest, index, highlighted, onSaved, onCancelNew }: {
           <div className="grid gap-2 sm:grid-cols-2">
             <label className="flex items-start gap-2 text-sm">
               <Checkbox checked={draft.include_upcoming} onCheckedChange={(v) => set({ include_upcoming: v === true })} className="mt-0.5" />
-              <span><b className="font-medium">🗓️ Coming up</b><br /><span className="text-xs text-muted-foreground">What’s coming in the next 90 days for these tags</span></span>
+              <span className="flex-1"><b className="font-medium">🗓️ Coming up</b><br /><span className="text-xs text-muted-foreground">What’s coming for these tags, in the next</span>
+                <Select value={String(draft.upcoming_days)} disabled={!draft.include_upcoming} onValueChange={(v) => set({ upcoming_days: Number(v) })}>
+                  <SelectTrigger aria-label="Coming up window" className="mt-1 h-8 w-32"><SelectValue /></SelectTrigger>
+                  <SelectContent>{[14, 30, 60, 90].map((n) => <SelectItem key={n} value={String(n)}>{n} days</SelectItem>)}</SelectContent>
+                </Select>
+              </span>
             </label>
             <label className="flex items-start gap-2 text-sm">
               <Checkbox checked={draft.include_buttons} onCheckedChange={(v) => set({ include_buttons: v === true })} className="mt-0.5" />

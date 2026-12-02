@@ -6,7 +6,7 @@
 // Contents:
 //   - Recent changes: stage moves and newly listed What's coming entries within the lookback
 //     (since that destination's last digest, or the last 7 / 30 / 90 days)
-//   - Coming up (optional): What's coming entries with an expected date in the next 90 days, soonest first
+//   - Coming up (optional): What's coming entries with an expected date in the next 14 / 30 / 60 / 90 days, soonest first
 //   - Activity (optional): previews / account settings switched on or off and terms accepted across the account,
 //     within the same lookback (not filtered by tags: it's about governance)
 //
@@ -33,7 +33,7 @@ interface Lakebase {
 
 const DATA = (process.env.BRICKWATCH_DATA_SCHEMA ?? 'brickwatch_data').replace(/[^a-z0-9_]/gi, '');
 const CHECK_EVERY_MS = 5 * 60_000;
-const UPCOMING_DAYS = 90;
+export const UPCOMING_WINDOWS = [14, 30, 60, 90] as const; // Coming up: days ahead (default 90)
 const MAX_DESTINATIONS = 10;
 
 export const FREQUENCIES = ['off', 'hourly', 'daily', 'weekly'] as const;
@@ -89,6 +89,7 @@ export function digestMigrations(schema: string): string[] {
     `ALTER TABLE ${schema}.digest_deliveries ADD COLUMN IF NOT EXISTS destination_id UUID`,
     // v6: optional sections (coming up, buttons) and account activity.
     `ALTER TABLE ${d} ADD COLUMN IF NOT EXISTS include_upcoming BOOLEAN NOT NULL DEFAULT TRUE`,
+    `ALTER TABLE ${d} ADD COLUMN IF NOT EXISTS upcoming_days INT NOT NULL DEFAULT 90`,
     `ALTER TABLE ${d} ADD COLUMN IF NOT EXISTS include_buttons BOOLEAN NOT NULL DEFAULT TRUE`,
     `ALTER TABLE ${d} ADD COLUMN IF NOT EXISTS activity TEXT[] NOT NULL DEFAULT '{}'`, // workspace | account | terms
     `ALTER TABLE ${schema}.digest_deliveries ADD COLUMN IF NOT EXISTS activity_count INT NOT NULL DEFAULT 0`,
@@ -128,7 +129,7 @@ export async function sendToChannel(type: 'slack' | 'webhook', url: string, payl
 interface Dest {
   id: string; user_email: string; name: string; tags: string[]; clouds: string[]; include_usage: boolean; use_my_tags: boolean;
   channel_type: 'slack' | 'webhook'; channel_url: string; digest_lookback: string; last_digest_at: Date | null;
-  include_upcoming: boolean; include_buttons: boolean; activity: string[];
+  include_upcoming: boolean; upcoming_days: number; include_buttons: boolean; activity: string[];
 }
 
 export const ACTIVITY_KINDS = ['workspace', 'account', 'terms'] as const;
@@ -192,10 +193,10 @@ async function digestItems(appkit: Lakebase, d: Dest, since: Date): Promise<Item
               (SELECT array_agg(t.label ORDER BY t.sort_order) FROM ${DATA}.tags t WHERE t.tag = ANY(m.concern_tags)),
               matched, via_usage
        FROM matched m
-       WHERE kind = 'coming_soon' AND expected_date BETWEEN current_date AND current_date + ${UPCOMING_DAYS}
+       WHERE kind = 'coming_soon' AND expected_date BETWEEN current_date AND current_date + $5::int
        ORDER BY (matched IS NULL), expected_date LIMIT 15
      ) upcoming`,
-    [d.tags, d.clouds, d.include_usage, since],
+    [d.tags, d.clouds, d.include_usage, since, d.upcoming_days],
   );
   return rows.map(toItem);
 }
@@ -393,7 +394,7 @@ function render(items: Item[], d: Dest, period: string, tagNames: string[], link
     else blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: '🤫 No terms accepted or consents changed in this period.' }] });
   }
   if (upcoming.length) {
-    div(); blocks.push({ type: 'section', text: { type: 'mrkdwn', text: `*🗓️ Coming up* (next ${UPCOMING_DAYS} days)` } });
+    div(); blocks.push({ type: 'section', text: { type: 'mrkdwn', text: `*🗓️ Coming up* (next ${d.upcoming_days} days)` } });
     blocks.push(...itemBlocks(upcoming, upcomingLine));
   }
   div();
@@ -453,7 +454,7 @@ async function deliver(appkit: Lakebase, schema: string, d: Dest, trigger: 'sche
 // A destination with its effective tags / clouds / usage switch (its own, or the user's "My tags").
 const destSelect = (schema: string) => `
   SELECT d.id::text, d.user_email, d.name, d.channel_type, d.channel_url, d.digest_lookback, d.last_digest_at, d.use_my_tags,
-         d.include_upcoming, d.include_buttons, d.activity,
+         d.include_upcoming, d.upcoming_days, d.include_buttons, d.activity,
          CASE WHEN d.use_my_tags THEN coalesce(s.tags, '{}') ELSE d.tags END AS tags,
          CASE WHEN d.use_my_tags THEN coalesce(s.clouds, '{}') ELSE d.clouds END AS clouds,
          CASE WHEN d.use_my_tags THEN coalesce(s.include_usage, FALSE) ELSE d.include_usage END AS include_usage
@@ -467,6 +468,7 @@ const asDest = (r: Record<string, unknown>): Dest => ({
   channel_type: r.channel_type === 'webhook' ? 'webhook' : 'slack', channel_url: String(r.channel_url),
   digest_lookback: text(r.digest_lookback) ?? 'since_last', last_digest_at: r.last_digest_at instanceof Date ? r.last_digest_at : null,
   include_upcoming: r.include_upcoming !== false && r.include_upcoming !== 'false',
+  upcoming_days: UPCOMING_WINDOWS.includes(Number(r.upcoming_days) as 90) ? Number(r.upcoming_days) : 90,
   include_buttons: r.include_buttons !== false && r.include_buttons !== 'false', activity: strings(r.activity),
 });
 
@@ -577,6 +579,7 @@ const DestFields = z.object({
   clouds: z.array(z.enum(['aws', 'azure', 'gcp'])).max(3),
   include_usage: z.boolean(),
   include_upcoming: z.boolean().default(true),
+  upcoming_days: z.number().int().refine((n) => (UPCOMING_WINDOWS as readonly number[]).includes(n), 'Coming up must be 14, 30, 60 or 90 days').default(90),
   include_buttons: z.boolean().default(true),
   activity: z.array(z.enum(ACTIVITY_KINDS)).max(3).default([]),
 });
@@ -586,7 +589,7 @@ const CreateBody = DestFields.extend({ channel_url: httpsUrl }).refine(slackUrlO
 const UpdateBody = DestFields.refine(slackUrlOk, SLACK_MSG);
 
 const DEST_COLUMNS = (schema: string) => `id::text, name, channel_type, enabled, digest_frequency, digest_hour, digest_weekday, digest_tz,
-  digest_lookback, use_my_tags, tags, clouds, include_usage, include_upcoming, include_buttons, activity, last_digest_at, created_at, updated_at,
+  digest_lookback, use_my_tags, tags, clouds, include_usage, include_upcoming, upcoming_days, include_buttons, activity, last_digest_at, created_at, updated_at,
   split_part(channel_url, '/', 3) || '/…' || right(channel_url, 4) AS channel_url_masked,
   (SELECT row_to_json(x) FROM (SELECT sent_at, trigger, status, recent_count, upcoming_count, activity_count, detail
      FROM ${schema}.digest_deliveries WHERE destination_id = digest_destinations.id ORDER BY sent_at DESC LIMIT 1) x) AS last_delivery`;
@@ -632,10 +635,10 @@ export function setupDigestRoutes(appkit: Lakebase, app: Application, schema: st
       const { rows } = await appkit.lakebase.query(
         `INSERT INTO ${schema}.digest_destinations (user_email, name, channel_type, channel_url, enabled, digest_frequency, digest_hour,
            digest_weekday, digest_tz, digest_lookback, use_my_tags, tags, clouds, include_usage, include_upcoming, include_buttons, activity,
-           last_digest_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, now()) RETURNING id::text`,
+           upcoming_days, last_digest_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, now()) RETURNING id::text`,
         [email, b.name, b.channel_type, b.channel_url, b.enabled, b.digest_frequency, b.digest_hour, b.digest_weekday, b.digest_tz,
-          b.digest_lookback, b.use_my_tags, b.tags, b.clouds, b.include_usage, b.include_upcoming, b.include_buttons, b.activity],
+          b.digest_lookback, b.use_my_tags, b.tags, b.clouds, b.include_usage, b.include_upcoming, b.include_buttons, b.activity, b.upcoming_days],
       );
       res.json({ id: rows[0].id, destinations: await list(email) });
     } catch (err) {
@@ -654,11 +657,11 @@ export function setupDigestRoutes(appkit: Lakebase, app: Application, schema: st
       const { rows } = await appkit.lakebase.query(
         `UPDATE ${schema}.digest_destinations SET name = $3, channel_type = $4, channel_url = coalesce($5, channel_url), enabled = $6,
            digest_frequency = $7, digest_hour = $8, digest_weekday = $9, digest_tz = $10, digest_lookback = $11, use_my_tags = $12,
-           tags = $13, clouds = $14, include_usage = $15, include_upcoming = $16, include_buttons = $17, activity = $18,
+           tags = $13, clouds = $14, include_usage = $15, include_upcoming = $16, include_buttons = $17, activity = $18, upcoming_days = $19,
            last_digest_at = coalesce(last_digest_at, now()), updated_at = now()
          WHERE id = $1::uuid AND user_email = $2 RETURNING id`,
         [req.params.id, email, b.name, b.channel_type, b.channel_url ?? null, b.enabled, b.digest_frequency, b.digest_hour, b.digest_weekday,
-          b.digest_tz, b.digest_lookback, b.use_my_tags, b.tags, b.clouds, b.include_usage, b.include_upcoming, b.include_buttons, b.activity],
+          b.digest_tz, b.digest_lookback, b.use_my_tags, b.tags, b.clouds, b.include_usage, b.include_upcoming, b.include_buttons, b.activity, b.upcoming_days],
       );
       if (!rows.length) return void res.status(404).json({ error: 'Destination not found' });
       res.json({ destinations: await list(email) });
