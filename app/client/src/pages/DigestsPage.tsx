@@ -34,7 +34,7 @@ const HOURS = Array.from({ length: 24 }, (_, h) => h);
 const hourLabel = (h: number) => new Date(2000, 0, 1, h).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 const ACTIVITY: [ActivityKind, string, string][] = [
   ['workspace', 'Workspace previews', 'switched on or off in any workspace in the account'],
-  ['account', 'Account settings & previews', 'changed in the account console (shown as setting keys)'],
+  ['account', 'Account settings & previews', 'changed in the account console'],
   ['terms', 'Terms & consents', 'terms accepted, partner-powered AI and serverless opt-ins'],
 ];
 const browserTz = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';

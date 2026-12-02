@@ -244,6 +244,11 @@ const SCENES: Record<string, (page: Page) => Promise<void>> = {
     const picker = page.locator('fieldset');
     await r.click(picker.getByRole('button', { name: /^Agents$/ }), 0.3);
     for (const label of ['Network security', 'External connectivity', 'Breaking change']) await r.click(picker.getByRole('button', { name: new RegExp(`^${label}`) }), 0.35);
+    await r.hold(0.8);
+    // What to include: a shorter Coming up window, plus workspace preview activity.
+    await r.click(page.getByRole('combobox', { name: 'Coming up window' }), 0.4);
+    await r.click(page.getByRole('option', { name: '30 days' }), 0.4);
+    await r.click(page.getByRole('checkbox', { name: /Workspace previews/ }), 0.8);
     await r.hold(1);
     await r.click(page.getByRole('button', { name: 'Add destination' }), 0.2);
     await settle(page);
