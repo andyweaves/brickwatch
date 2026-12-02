@@ -147,7 +147,9 @@ LEFT JOIN {tbl('features')} f ON f.feature_id = m.feature_id
 # MAGIC %md
 # MAGIC ## Preview activity and terms (across all workspaces in the account)
 # MAGIC - `app_preview_activity`: every preview on/off change from the audit log, including who made it and how.
-# MAGIC   `scope = 'account'` rows are account-level settings and previews changed in the account console.
+# MAGIC   `scope = 'account'` rows are account-level settings and previews changed in the account console; their name,
+# MAGIC   stage, docs link, description and review tags come from `account_settings_metadata` (written by
+# MAGIC   `10_account_settings`, optional). `is_preview` tells account previews apart from plain account settings.
 # MAGIC - `app_preview_state`: the latest change per preview and workspace, i.e. what's on where, as far as the audit
 # MAGIC   log shows (previews on by default are only known for snapshotted workspaces: see `app_workspace_previews`).
 # MAGIC - `app_terms_events`: terms of service acceptances and legal opt-ins such as partner-powered AI.
@@ -161,12 +163,19 @@ create_view("app_preview_activity",
             "Preview and account setting on/off changes from the audit log, across all workspaces, with who made each change and how", f"""
 SELECT t.event_time, t.event_date, t.scope, t.workspace_id,
        CASE WHEN t.scope = 'account' THEN 'Account' ELSE {ws_name} END AS workspace_name,
-       t.setting_name, coalesce(t.display_name, t.setting_name) AS preview_name,
-       {phase_to_stage('t.phase')} AS stage, {stage_label(phase_to_stage('t.phase'))} AS stage_label,
+       t.setting_name,
+       CASE WHEN t.scope = 'account' THEN coalesce(m.display_name, t.display_name, t.setting_name)
+            ELSE coalesce(t.display_name, t.setting_name) END AS preview_name,
+       {phase_to_stage("CASE WHEN t.scope = 'account' THEN m.phase ELSE t.phase END")} AS stage,
+       {stage_label(phase_to_stage("CASE WHEN t.scope = 'account' THEN m.phase ELSE t.phase END"))} AS stage_label,
+       CASE WHEN t.scope = 'account' THEN coalesce(m.phase IN ('PRIVATE_PREVIEW', 'BETA', 'PUBLIC_PREVIEW', 'GA_SOON'), FALSE)
+            ELSE TRUE END AS is_preview,
+       CASE WHEN t.scope = 'account' THEN m.description END AS description,
        t.enabled, CASE t.enabled WHEN TRUE THEN 'Switched on' WHEN FALSE THEN 'Switched off' ELSE 'Changed' END AS action,
        t.via, t.actor, t.actor_name,
-       f.feature_id, f.tags, f.concern_tags, coalesce(size(f.concern_tags) > 0, FALSE) AS has_concern,
-       d.docs_link
+       f.feature_id, coalesce(f.tags, m.tags) AS tags, coalesce(f.concern_tags, m.concern_tags) AS concern_tags,
+       coalesce(size(coalesce(f.concern_tags, m.concern_tags)) > 0, FALSE) AS has_concern,
+       coalesce(d.docs_link, m.docs_link) AS docs_link
 FROM {tbl('preview_toggle_events')} t
 LEFT JOIN (SELECT setting_name, max_by(docs_link, snapshot_at) AS docs_link FROM {tbl('previews_snapshot')}
            WHERE docs_link IS NOT NULL GROUP BY 1) d USING (setting_name)
@@ -174,6 +183,7 @@ LEFT JOIN {tbl('workspace_names')} w ON w.workspace_id = t.workspace_id
 LEFT JOIN (SELECT setting_name, any_value(feature_id) AS feature_id FROM {tbl('app_workspace_previews')} GROUP BY 1) p
   USING (setting_name)
 LEFT JOIN {tbl('features')} f ON f.feature_id = p.feature_id
+LEFT JOIN {tbl('account_settings_metadata')} m ON t.scope = 'account' AND m.setting_name = t.setting_name
 WHERE coalesce(t.status_code, 200) = 200
 """)
 
@@ -183,7 +193,7 @@ create_view("app_preview_state",
             "Latest on/off state per preview and workspace (or account), from the most recent audit log change, with who set it. Workspace previews that are now GA or no longer listed are excluded", f"""
 WITH latest AS (
   SELECT state.* FROM (
-    SELECT scope, workspace_id, workspace_name, setting_name, preview_name, stage_label, enabled,
+    SELECT scope, workspace_id, workspace_name, setting_name, preview_name, stage_label, is_preview, description, enabled,
            event_time AS changed_at, actor AS changed_by, via, tags, concern_tags, has_concern, docs_link
     FROM {tbl('app_preview_activity')}
     WHERE enabled IS NOT NULL

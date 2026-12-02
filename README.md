@@ -115,9 +115,50 @@ flowchart LR
 - Workspace admin, to read every preview's state through the Settings API.
 - Access to the Lakebase project: the job creates the `brickwatch_data` Postgres schema and grants the app's
   service principal read access to it.
+- Optional: an **account-admin service principal** (credentials in a secret scope) for friendly names of
+  account-level settings. See [Optional: names for account-level settings](#optional-names-for-account-level-settings).
 
 The job grants the app's service principal `USE CATALOG` on the catalog and `USE SCHEMA, SELECT` on the
 Brickwatch schema. The app creates and owns its own Postgres schema (`brickwatch`) for user profiles.
+
+### Optional: names for account-level settings
+
+The audit log only records an account setting's internal key (e.g. `enable_typesafe_ai_models`). With an
+**account service principal**, the job's `account_settings` step reads the public account Settings v2 API
+(`/api/2.1/accounts/<id>/settings-metadata`) for each setting's display name, description, preview stage and
+docs link, and tags it (e.g. *Third-party model*). Account activity then reads "TypeSafe AI Models (Beta)" in
+the app, Genie and digests. Without it, the step logs `SKIPPED` and raw keys are shown.
+
+Jobs run with a workspace token, which account APIs don't accept, hence the separate identity. Service
+principals can't be created by a bundle, so this is a one-off, done by an account admin:
+
+1. **Create an account service principal and an OAuth secret for it** (the secret is shown once):
+
+   ```bash
+   databricks account service-principals create --json '{"displayName": "brickwatch-account-reader", "active": true}' --profile <account-profile>
+   databricks account service-principal-secrets create <service-principal-id> --profile <account-profile>
+   ```
+
+2. **Make it an account admin.** In the account console: **User management → Service principals →
+   brickwatch-account-reader → Roles → Account admin**.
+
+   > ⚠️ **Required.** The settings-metadata API is only available to account admins ("This API is disabled for
+   > users without account admin status"); without the role the step logs `SKIPPED`. Brickwatch only *reads*
+   > metadata with it, but the role allows much more, so treat the secret like an admin credential: keep it only
+   > in the secret scope, and don't grant anyone else access to that scope.
+
+3. **Store the credentials in the bundle's secret scope** (created by `bundle deploy`, default name `brickwatch`):
+
+   ```bash
+   databricks secrets put-secret brickwatch account_client_id --string-value <application-id> --profile <workspace-profile>
+   databricks secrets put-secret brickwatch account_client_secret --profile <workspace-profile>   # paste the secret when prompted
+   ```
+
+4. Run the job. The `account_settings` task should log `OK` with the number of settings read.
+
+To remove it later, delete the service principal in the account console (and the two secrets).
+
+Set `account_host` for Azure (`https://accounts.azuredatabricks.net`) or GCP (`https://accounts.gcp.databricks.com`).
 
 ## Deploy
 
@@ -182,6 +223,9 @@ Brickwatch schema. The app creates and owns its own Postgres schema (`brickwatch
   optionally, `/api/2.0/settings-preview/list/workspace/<id>` (what the workspace Previews page calls), which
   adds whether a preview was switched on by a user. It can change or disappear at any time. If it fails,
   the job carries on with Settings v2 only.
+- **Account settings have few docs links.** The public account Settings v2 API includes a docs link for only a
+  handful of settings. The account Previews page shows more, but its API only accepts browser sessions, so the
+  job can't read them.
 - Tags, feature linking and expected dates are produced by an LLM and can be wrong. Check the linked source
   before acting on anything.
 - Blog posts and the What's coming pages don't always name a cloud, so the cloud filter can't apply to them.

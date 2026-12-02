@@ -152,8 +152,8 @@ export function setupDataRoutes(appkit: LakebaseQuery, app: Application) {
     const p = parsed(ChangesParams, req, res);
     if (!p) return;
     return send(
-      `SELECT event_time, scope, workspace_id, workspace_name, setting_name, preview_name, stage_label, enabled, action, via, actor,
-              actor_name, concern_tags, docs_link
+      `SELECT event_time, scope, workspace_id, workspace_name, setting_name, preview_name, stage_label, is_preview, description,
+              enabled, action, via, actor, actor_name, concern_tags, docs_link
        FROM ${S}.preview_activity
        WHERE ($1 = 'all' OR scope = $1)
          AND ($2 = '' OR preview_name ILIKE $3 OR setting_name ILIKE $3 OR workspace_name ILIKE $3 OR actor ILIKE $3)
@@ -164,13 +164,16 @@ export function setupDataRoutes(appkit: LakebaseQuery, app: Application) {
     )(req, res);
   });
 
-  // Account scope: one "place" (the account) per setting, so it lists account settings currently on.
+  // Account scope: one "place" (the account) per setting, so it lists account settings currently on. Names come from
+  // the account settings metadata when the optional account step ran (else preview_name is the prettified key).
   app.get('/api/data/activity/state', (req, res) => {
     const p = parsed(StateParams, req, res);
     if (!p) return;
     return send(
-      `SELECT CASE WHEN $1 = 'account' THEN setting_name ELSE preview_name END AS preview_name, stage_label,
+      `SELECT preview_name, CASE WHEN $1 = 'account' THEN min(setting_name) END AS setting_name, stage_label,
+              bool_or(coalesce(is_preview, TRUE)) AS is_preview, max(description) AS description,
               count(*)::int AS workspaces, max(docs_link) AS docs_link,
+              max(concern_tags) AS concern_tags,
               json_agg(json_build_object('workspace', workspace_name, 'workspace_id', workspace_id::text, 'by', changed_by, 'at', changed_at)
                        ORDER BY workspace_name) AS places,
               max(changed_at) AS last_changed_at
